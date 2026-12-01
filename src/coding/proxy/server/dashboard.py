@@ -541,6 +541,8 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
       border-bottom: 2px solid transparent;
       padding: 8px 12px 10px;
       font-family: inherit; font-size: 13px; font-weight: 500;
+      /* 行高钉死：normal 下含汉字的标签行盒 18px、纯拉丁 16px，页签行高与同排区间说明的基线不能随文案语言变 */
+      line-height: 18px;
       color: var(--text-secondary);
       white-space: nowrap; cursor: pointer;
       transition: color .15s ease, border-color .15s ease;
@@ -1178,9 +1180,9 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
   <section class="card timeline-card" aria-label="趋势">
     <div class="trend-head">
       <div class="trend-tabs" role="tablist" aria-label="趋势图">
-        <button type="button" class="trend-tab" id="trend-tab-requests" role="tab" aria-selected="true" aria-controls="trend-panel-requests" tabindex="0" data-trend="requests">请求量</button>
-        <button type="button" class="trend-tab" id="trend-tab-tokens" role="tab" aria-selected="false" aria-controls="trend-panel-tokens" tabindex="-1" data-trend="tokens">Token（按供应商）</button>
-        <button type="button" class="trend-tab" id="trend-tab-models" role="tab" aria-selected="false" aria-controls="trend-panel-models" tabindex="-1" data-trend="models">Token（Vendor / 模型）</button>
+        <button type="button" class="trend-tab" id="trend-tab-requests" role="tab" aria-selected="true" aria-controls="trend-panel-requests" tabindex="0" data-trend="requests">Requests</button>
+        <button type="button" class="trend-tab" id="trend-tab-tokens" role="tab" aria-selected="false" aria-controls="trend-panel-tokens" tabindex="-1" data-trend="tokens">Token / Vendor</button>
+        <button type="button" class="trend-tab" id="trend-tab-models" role="tab" aria-selected="false" aria-controls="trend-panel-models" tabindex="-1" data-trend="models">Token / Model</button>
       </div>
       <span class="trend-range" id="trend-range">近 7 天</span>
     </div>
