@@ -2,6 +2,13 @@
 
 本文件基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 规范维护，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.6.9](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.9) - 2026-12-01
+
+> 本版主轴：Overview 趋势图的三个页签改用英文名称。
+
+- feat(dashboard): **Overview 趋势页签更名**：「请求量」「Token（按供应商）」「Token（Vendor / 模型）」改为 Requests、Token / Vendor、Token / Model，页签条总宽由 378px 收到 316px；同时钉住页签行高（`line-height: 18px`），避免纯英文标签使页签行矮 2px、与右侧「近 N 天」的基线错开 1px；`docs/guide/dashboard.md` 的图表表同步（#323）；
+- docs(dashboard): README 首图按更名后的页签重拍，版本徽标更新为 v0.6.9（#323）；
+
 ## [v0.6.8](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.8) - 2026-11-28
 
 > 本版主轴：Overview 订阅状态只有 3 行时，供应商请求分布卡不再把整行撑高，两卡等高、无留白。
