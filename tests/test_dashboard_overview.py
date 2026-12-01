@@ -27,9 +27,9 @@ _KPI_CARDS = (
     ("lat", "今日平均延迟", "kpi-card"),
 )
 _TREND_TABS = (
-    ("requests", "请求量", "chart-timeline"),
-    ("tokens", "Token（按供应商）", "chart-token-timeline"),
-    ("models", "Token（Vendor / 模型）", "chart-model-token-timeline"),
+    ("requests", "Requests", "chart-timeline"),
+    ("tokens", "Token / Vendor", "chart-token-timeline"),
+    ("models", "Token / Model", "chart-model-token-timeline"),
 )
 
 
@@ -163,6 +163,8 @@ def test_overview_css_constraints(client: TestClient):
     )
     # 负下边距：选中页签的下划线盖住头部 hairline；负左边距：首个页签的文字与其它卡片标题左对齐
     assert "margin: 0 0 -1px -12px;" in _rule(html, ".trend-tabs")
+    # 页签行高钉死：标签换成纯拉丁文案后行盒从 18px 缩到 16px，页签行矮 2px、与区间说明的基线错开 1px
+    assert "line-height: 18px;" in _rule(html, ".trend-tab")
     # 区间标签只有「近 N 天」：标签与说明都不需要任意断行
     assert "white-space: nowrap;" in _rule(html, ".trend-range")
     assert "white-space: nowrap;" in _rule(html, ".kpi-sub-label, .kpi-sub-val")
