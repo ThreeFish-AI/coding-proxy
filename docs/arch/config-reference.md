@@ -387,7 +387,7 @@ env var（运行时） > 存储的显式字段（Dashboard / CLI 配置） > Pyd
 | `bindable_models.*.model` | `str` | — | 覆盖目标模型名，清单内唯一，非空 |
 | `bindable_models.*.tiers` | `list[str]` | `[]` | 随绑定重排的 vendor 优先级；同名覆盖内置条目时留空继承内置锁定值，纯自定义条目留空 = 不改当前 tier 顺序 |
 | `bindable_models.*.exclude` | `bool` | `false` | 剔除同名内置目录条目（下拉收缩开关） |
-| `title_vendor_bindings` / `title_exempt_prefixes` | — | — | 标题前缀自动绑定与豁免（存量键，语义见 `config.default.yaml` 注释） |
+| `title_vendor_bindings` / `title_exempt_prefixes` | — | — | 标题前缀自动绑定与豁免（存量键，语义见 `config.default.yaml` 注释）。作用域不同：`title_vendor_bindings` 仅作用于 `/v1/messages` 路由链；`title_exempt_prefixes` 同时作用于路由链与 [antigravity_gateway](#12-antigravity_gateway--antigravity-客户端透传配置) 透传通道的会话标题 |
 
 ### 11.2 目录合成与 identity 规则
 
@@ -397,7 +397,7 @@ env var（运行时） > 存储的显式字段（Dashboard / CLI 配置） > Pyd
 
 > **定义位置**：[`antigravity_gateway/config.py`](../../src/coding/proxy/antigravity_gateway/config.py)
 >
-> **端点**：`/api/antigravity/**` catch-all 透传通道。Antigravity 客户端经 `CLOUD_CODE_URL` 环境变量将 Cloud Code `v1internal` 流量指向本 proxy，proxy 字节级透传至 Google 后端并旁路解析信封完成用量统计（`client_category='antigravity'`，vendor 标签 `antigravity-gateway`）。认证由客户端自带，proxy 不保管凭据。
+> **端点**：`/api/antigravity/**` catch-all 透传通道。Antigravity 客户端经 `CLOUD_CODE_URL` 环境变量将 Cloud Code `v1internal` 流量指向本 proxy，proxy 字节级透传至 Google 后端并旁路解析信封完成用量统计（`client_category='antigravity'`，vendor 标签 `antigravity-gateway`），并把首条用户请求 `<USER_REQUEST>` 壳内的原文作为会话标题写入 Sessions 页（只认壳内文本，无壳请求不成题，规则见 [`antigravity_gateway/title.py`](../../src/coding/proxy/antigravity_gateway/title.py)）。认证由客户端自带，proxy 不保管凭据。
 >
 > **覆盖范围（2026-11-16 桌面 2.32.1 真机实测）**：该 hook 实际只接管**控制面**流量（`loadCodeAssist` / `fetchUserInfo` / `fetchAvailableModels` / `cascadeNuxes` 等，无模型与用量语义，落账为 `unknown` / 0 token 属预期）。桌面端的**模型调用流不经此通道**——Electron 主进程以硬编码常量 `LS_API_SERVER_URL` 将 `--api_server_url=https://generativelanguage.googleapis.com` 注入 language_server（`app.asar` 内 `baseLsArgs()`，无 env / settings 覆写点），模型请求以 `/v1beta/models/{model}:generateContent` 直连 Google；Orca 托管的 `agy_acp_server` runtime 不读取 `CLOUD_CODE_URL`（二进制 0 引用），模型流走云沙箱 `:streamProxyCommand`。需要模型级用量统计时改走 [通道②：agy CLI `GOOGLE_GEMINI_BASE_URL` → `/api/gemini`](../user-guide.md#47-native_api--原生-api-透传)。
 

@@ -104,6 +104,7 @@
 | 测试文件                     | 覆盖范围                                                |
 | ---------------------------- | ------------------------------------------------------- |
 | `test_app_routes.py`         | FastAPI 路由端点测试                                    |
+| `test_antigravity_gateway.py`| v1internal 信封旁路解析（model / Conversation ID / 首个 user 回合文本）、MockTransport 透传与 usage 落账参数、上游异常 → 502、会话标题准入规则（只认 `<USER_REQUEST>` 壳内文本）与响应后写入（写失败不影响透传）、落库后 Sessions API 可见、豁免前缀经 app 注入 |
 | `test_cli_usage.py`          | CLI 用量查询命令                                        |
 | `test_banner.py`             | CLI Banner 显示                                         |
 | `test_logging_dual_write.py` | 日志双写机制                                            |
