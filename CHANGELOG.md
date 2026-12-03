@@ -2,6 +2,13 @@
 
 本文件基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 规范维护，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.6.10](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.10) - 2026-12-03
+
+> 本版主轴：Antigravity 会话在 Sessions 页显示标题，不再是「–」。
+
+- feat(antigravity): **Antigravity 会话在 Sessions 页有标题**：透传通道此前只旁路记账、从不写标题，4 个 Antigravity 会话全部无标题；现在从首个 user 回合的 `<USER_REQUEST>` 壳内原文成题（与 CC 会话同为用户首轮原文口径，600 字上限、空白折叠、共用 `title_exempt_prefixes` 豁免），写入放在响应后的记账路径，写失败只记 WARNING、不影响透传；压缩摘要、sub-agent 父 prompt 等无壳文本不成题，这类会话保持「–」，升级前已存在的未压缩会话续聊一轮自动补写（#331）；
+- docs(antigravity): user-guide §4.8、api-reference §14、config-reference 与 `config.default.yaml` 注明标题来源与两个标题配置键的作用域；`docs/arch/testing.md` 补测试矩阵行；`docs/.agents/issue.md` 登记 I-017；README 首图徽标更新为 v0.6.10（#331）；
+
 ## [v0.6.9](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.9) - 2026-12-01
 
 > 本版主轴：Overview 趋势图的三个页签改用英文名称。
