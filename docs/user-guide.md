@@ -269,6 +269,8 @@ antigravity_gateway:
   base_url: "https://daily-cloudcode-pa.googleapis.com"  # 上游随版本漂移过，可覆写
 ```
 
+**会话标题**：Sessions 页的 Title 列取该会话首条用户请求 `<USER_REQUEST>` 壳内的原文，与 CC 会话同为用户首轮原文（空白折叠、上限 600 字，共用 `session_policies.title_exempt_prefixes` 豁免）。壳外的客户端注入内容（本地时间、模式与权限策略）不成题；sub-agent 父 prompt、上下文压缩摘要等无壳文本也不成题，这类会话保持「–」。升级前已存在的会话在续聊时自动补写，已做过上下文压缩的除外。
+
 **接入（Antigravity 侧，按需选择）**：
 
 ```bash
