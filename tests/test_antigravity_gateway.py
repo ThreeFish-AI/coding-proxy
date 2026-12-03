@@ -3,21 +3,29 @@
 覆盖：
 
 - 配置：env 覆写优先级、config.default.yaml 与 Pydantic 内置默认双写同步；
-- v1internal 信封解析：请求信封（model / requestId → session_key）、
-  非流式响应（裸 / ``{response: ...}`` 包裹两形态）、SSE 流式累加；
+- v1internal 信封解析：请求信封（model / requestId → session_key、
+  首个 user 回合文本、同行客户端标题）、非流式响应（裸 /
+  ``{response: ...}`` 包裹两形态）、SSE 流式累加；
+- 会话标题推导：``<USER_REQUEST>`` 壳内文本成题，其余形态 fail-closed；
 - 路径分类：冒号方法与 ``%3A`` 编码形态；
 - 端到端（httpx.MockTransport + FastAPI TestClient）：字节级透传
   （body / query / 认证头 / hop-by-hop 清洗）、usage 落账参数
   （vendor / client_category / session_key / model）、上游异常 → 502、
-  ``enabled=False`` → 404。
+  ``enabled=False`` → 404；
+- 会话标题写入：响应后记账路径四个分支都写标题、写失败不影响透传、
+  落库后经 ``/api/dashboard/sessions`` 可见、豁免前缀随 app 注入。
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -39,6 +47,10 @@ from coding.proxy.antigravity_gateway.handler import (
 from coding.proxy.antigravity_gateway.routes import (
     register_antigravity_gateway_routes,
 )
+from coding.proxy.antigravity_gateway.title import derive_session_title
+from coding.proxy.config.schema import ProxyConfig
+from coding.proxy.passthrough_kernel import ExtractionResult
+from coding.proxy.server.app import create_app
 
 # ── 配置 ───────────────────────────────────────────────────────
 
@@ -79,11 +91,25 @@ def test_default_config_yaml_matches_pydantic_builtin() -> None:
 # ── 信封解析 ───────────────────────────────────────────────────
 
 
+_CONV_ID = "3f2a1b0c-9d8e-4f7a-b6c5-d4e3f2a1b0c9"
+_USER_TEXT = "修复登录页在深色模式下的对比度"
+# 真机 transcript 形态：用户原文包在 USER_REQUEST 壳内，壳后跟客户端注入块
+_SHELL_TEXT = (
+    f"<USER_REQUEST>\n{_USER_TEXT}\n</USER_REQUEST>\n"
+    "<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-03 10:00:00\n"
+    "</ADDITIONAL_METADATA>\n"
+    "<USER_SETTINGS_CHANGE>\nYou are in planning mode.\n</USER_SETTINGS_CHANGE>"
+)
+
+
 def _envelope_body(
     *,
     model: str = "gemini-3.8-flash",
     request_id: str = "agent/antigravity/abc123def4567890/7",
+    contents: list[dict[str, Any]] | None = None,
+    conversation_title: str = "",
 ) -> bytes:
+    title_suffix = f", Title: {conversation_title}" if conversation_title else ""
     return json.dumps(
         {
             "project": "aicode-consumers",
@@ -92,11 +118,12 @@ def _envelope_body(
             "userAgent": "antigravity",
             "requestType": "agent",
             "request": {
-                "contents": [],
+                "contents": contents if contents is not None else [],
                 "systemInstruction": {
                     "parts": [
                         {
-                            "text": "<user_information>Conversation ID: 3f2a1b0c-9d8e-4f7a-b6c5-d4e3f2a1b0c9</user_information>"
+                            "text": "<user_information>"
+                            f"Conversation ID: {_CONV_ID}{title_suffix}</user_information>"
                         }
                     ]
                 },
@@ -104,6 +131,21 @@ def _envelope_body(
             },
         }
     ).encode()
+
+
+def _shell_body(**kwargs: Any) -> bytes:
+    """首个 user 回合带壳的信封：其后是 model 回合与工具结果回合."""
+    return _envelope_body(
+        contents=[
+            {"role": "user", "parts": [{"text": _SHELL_TEXT}]},
+            {"role": "model", "parts": [{"text": "我来看一下", "thought": True}]},
+            {
+                "role": "user",
+                "parts": [{"functionResponse": {"name": "view", "response": {}}}],
+            },
+        ],
+        **kwargs,
+    )
 
 
 def test_parse_request_envelope() -> None:
@@ -123,6 +165,13 @@ def test_parse_request_envelope_non_envelope_body() -> None:
     assert env.matched is False
     env = parse_request_envelope(None)
     assert env.matched is False
+    # 有 model、无 request 键：matched=False，但 model / 会话 key 照样带出
+    env = parse_request_envelope(
+        b'{"model": "gemini-3.8-flash", "requestId": "agent/x/1", "contents": []}'
+    )
+    assert env.matched is False
+    assert env.model == "gemini-3.8-flash"
+    assert env.session_key == "x"
 
 
 def test_parse_request_envelope_non_agent_request_id() -> None:
@@ -275,10 +324,11 @@ def test_classify_v1internal_path(path: str, expected: str) -> None:
 
 
 class _StubRecorder:
-    """捕获 record() 调用参数的 UsageRecorder 替身."""
+    """捕获 record() / set_session_title() 调用参数的 UsageRecorder 替身."""
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.title_calls: list[tuple[str, str]] = []
 
     @staticmethod
     def build_usage_info(usage: dict[str, Any]) -> dict[str, Any]:
@@ -287,11 +337,16 @@ class _StubRecorder:
     async def record(self, **kwargs: Any) -> None:
         self.calls.append(kwargs)
 
+    async def set_session_title(self, session_key: str, title: str) -> bool:
+        self.title_calls.append((session_key, title))
+        return True
+
 
 def _make_app(
     route,
     *,
     config: AntigravityGatewayConfig | None = None,
+    title_exempt_prefixes: list[str] | None = None,
 ) -> Iterator[tuple[TestClient, list[httpx.Request], _StubRecorder]]:
     captured: list[httpx.Request] = []
     recorder = _StubRecorder()
@@ -307,6 +362,7 @@ def _make_app(
         cfg,
         usage_recorder=recorder,  # type: ignore[arg-type]
         transport=httpx.MockTransport(_inner),
+        title_exempt_prefixes=title_exempt_prefixes,
     )
     app = FastAPI()
     app.state.antigravity_handler = handler
@@ -596,3 +652,606 @@ def test_nonstream_aread_failure_records_failure() -> None:
         assert call["client_category"] == CLIENT_CATEGORY
         assert call["session_key"] == "3f2a1b0c-9d8e-4f7a-b6c5-d4e3f2a1b0c9"
         assert "connection reset" in call["extra_usage"]["failure_reason"]
+
+
+# ── 信封：首个 user 回合文本与客户端标题 ───────────────────────
+
+
+def test_envelope_collects_first_user_content_texts() -> None:
+    env = parse_request_envelope(_shell_body())
+    assert env.session_key == _CONV_ID
+    # 只取首个 user Content 的 text part；model 回合与 functionResponse 回合不进候选
+    assert env.user_texts == (_SHELL_TEXT,)
+    assert env.client_title == ""
+    assert env.content_roles == ()
+    assert hash(env)  # frozen dataclass + tuple 字段保持可哈希
+
+
+def test_envelope_treats_missing_role_as_user() -> None:
+    """Gemini 的 role 可省略，省略即 user 语义."""
+    body = _envelope_body(
+        contents=[
+            {"parts": [{"text": "  "}, {"text": _SHELL_TEXT}]},
+            {
+                "role": "user",
+                "parts": [{"text": "<USER_REQUEST>后续回合</USER_REQUEST>"}],
+            },
+        ]
+    )
+    env = parse_request_envelope(body)
+    # 纯空白 part 丢弃；第二个 user Content 不看
+    assert env.user_texts == (_SHELL_TEXT,)
+
+
+def test_envelope_ignores_model_content_and_later_user_turns() -> None:
+    body = _envelope_body(
+        contents=[
+            {
+                "role": "model",
+                "parts": [{"text": "<USER_REQUEST>model 说的</USER_REQUEST>"}],
+            },
+            {
+                "role": "USER",
+                "parts": [{"text": "<USER_REQUEST>开篇意图</USER_REQUEST>"}],
+            },
+            {"role": "user", "parts": [{"text": "<USER_REQUEST>继续</USER_REQUEST>"}]},
+        ]
+    )
+    env = parse_request_envelope(body)
+    assert env.user_texts == ("<USER_REQUEST>开篇意图</USER_REQUEST>",)
+
+
+def test_envelope_skips_parts_without_usable_text() -> None:
+    body = _envelope_body(
+        contents=[
+            {
+                "role": "user",
+                "parts": [
+                    {"functionResponse": {"name": "view", "response": {}}},
+                    {"inlineData": {"mimeType": "image/png", "data": "AA=="}},
+                    {"text": 42},
+                    "not-a-part",
+                    {"text": _USER_TEXT},
+                ],
+            }
+        ]
+    )
+    env = parse_request_envelope(body)
+    assert env.user_texts == (_USER_TEXT,)
+
+
+_CONV_LINE = {"parts": [{"text": "Conversation ID: " + _CONV_ID}]}
+
+
+@pytest.mark.parametrize(
+    ("inner_request", "expected_key"),
+    [
+        # request 非 dict：会话 key 落到 requestId 派生（agent/x/1 → x）
+        ("not-a-dict", "x"),
+        # contents 缺失
+        ({"systemInstruction": _CONV_LINE}, _CONV_ID),
+        # contents 非 list
+        (
+            {
+                "contents": {"role": "user", "parts": [{"text": _SHELL_TEXT}]},
+                "systemInstruction": _CONV_LINE,
+            },
+            _CONV_ID,
+        ),
+        # parts 非 list
+        (
+            {
+                "contents": [{"role": "user", "parts": "not-a-list"}],
+                "systemInstruction": _CONV_LINE,
+            },
+            _CONV_ID,
+        ),
+    ],
+)
+def test_envelope_malformed_shapes_yield_no_texts(
+    inner_request: Any, expected_key: str
+) -> None:
+    """contents 缺失 / 非 list / parts 非 list 时不成题，也不抛异常."""
+    body = json.dumps(
+        {"model": "m", "requestId": "agent/x/1", "request": inner_request}
+    )
+    env = parse_request_envelope(body.encode())
+    assert env.session_key == expected_key
+    assert env.user_texts == ()
+
+
+def test_envelope_reports_roles_when_session_has_no_user_text() -> None:
+    """带会话 key 却没有 user 文本时带出 role 分布（DEBUG 取证用）."""
+    body = _envelope_body(
+        contents=[
+            {"role": "model", "parts": [{"text": "x"}]},
+            {"role": "Function", "parts": [{"text": "y"}]},
+            {"parts": []},
+        ]
+    )
+    env = parse_request_envelope(body)
+    assert env.user_texts == ()
+    assert env.content_roles == ("model", "function", "<unset>")
+    # 无会话 key 的辅助请求（控制面等）不取 role 分布
+    helper = parse_request_envelope(
+        json.dumps(
+            {
+                "model": "m",
+                "requestId": "req/1",
+                "request": {"contents": [{"role": "user", "parts": [{"text": "t"}]}]},
+            }
+        ).encode()
+    )
+    assert helper.session_key == ""
+    assert helper.user_texts == ("t",)
+    assert helper.content_roles == ()
+
+
+def test_envelope_captures_client_title_on_conversation_line() -> None:
+    env = parse_request_envelope(_shell_body(conversation_title="Login Contrast Fix"))
+    assert env.session_key == _CONV_ID
+    assert env.client_title == "Login Contrast Fix"
+    # 标题缺失时不误取
+    env = parse_request_envelope(_shell_body())
+    assert env.client_title == ""
+    # 标题只在同一行有效：换行后才出现、或逗号后换行再 Title: 都不取
+    for line in (
+        f"Conversation ID: {_CONV_ID}, Title:\nNext line text",
+        f"Conversation ID: {_CONV_ID},\nTitle: Second Line",
+    ):
+        env = parse_request_envelope(
+            json.dumps(
+                {
+                    "requestId": "agent/x/1",
+                    "request": {"systemInstruction": {"parts": [{"text": line}]}},
+                }
+            ).encode()
+        )
+        assert env.session_key == _CONV_ID
+        assert env.client_title == ""
+
+
+# ── 标题准入规则（fail-closed） ─────────────────────────────────
+
+
+def test_title_takes_user_request_inner_text_only() -> None:
+    """只取壳内原文：本地时间、模式策略等注入块与标签都不进标题."""
+    result = derive_session_title([_SHELL_TEXT])
+    assert result.title == _USER_TEXT
+    assert result.skipped == ()
+    # 壳与注入块分属两个 part 时同样只认壳
+    metadata = "<ADDITIONAL_METADATA>The current local time is: 2026-12-03</ADDITIONAL_METADATA>"
+    result = derive_session_title(
+        [f"<USER_REQUEST>\n{_USER_TEXT}\n</USER_REQUEST>", metadata]
+    )
+    assert result.title == _USER_TEXT
+
+
+def test_title_empty_or_unclosed_shell_is_skipped() -> None:
+    assert derive_session_title(["<USER_REQUEST>\n   \n</USER_REQUEST>"]) == (
+        "",
+        ("EMPTY_SHELL",),
+    )
+    assert derive_session_title([f"<USER_REQUEST>\n{_USER_TEXT}\n"]) == (
+        "",
+        ("UNCLOSED_SHELL",),
+    )
+
+
+def test_title_shell_must_open_the_text() -> None:
+    """壳不在开头时不取壳内文，整条按裸文本处理."""
+    assert derive_session_title([f"ok <USER_REQUEST>{_USER_TEXT}</USER_REQUEST>"]) == (
+        "",
+        ("BARE_TEXT",),
+    )
+
+
+def test_title_lookalike_tags_are_not_shells() -> None:
+    assert derive_session_title([f"<USER_REQUESTS>{_USER_TEXT}</USER_REQUESTS>"]) == (
+        "",
+        ("XML_BLOCK:USER_REQUESTS",),
+    )
+    assert derive_session_title([f"<USER_REQUEST-X>{_USER_TEXT}</USER_REQUEST-X>"]) == (
+        "",
+        ("XML_BLOCK:USER_REQUEST-X",),
+    )
+
+
+def test_title_open_tag_may_carry_attributes() -> None:
+    result = derive_session_title(
+        [f'<USER_REQUEST lang="zh">{_USER_TEXT}</USER_REQUEST>']
+    )
+    assert result.title == _USER_TEXT
+
+
+def test_title_inner_quoted_close_tag_keeps_full_text() -> None:
+    """原文里引用了闭合标签字面量时，以最后一个闭合标签为准."""
+    result = derive_session_title(
+        ["<USER_REQUEST>explain </USER_REQUEST> means\n</USER_REQUEST>"]
+    )
+    assert result.title == "explain </USER_REQUEST> means"
+
+
+def test_title_unknown_xml_block_is_skipped() -> None:
+    assert derive_session_title(
+        ["<environment_context><cwd>/Users/someone/proj</cwd></environment_context>"]
+    ) == ("", ("XML_BLOCK:environment_context",))
+
+
+def test_title_bare_text_is_skipped() -> None:
+    assert derive_session_title(["You are a conversation title generator."]) == (
+        "",
+        ("BARE_TEXT",),
+    )
+    system_message = (
+        "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n"
+        "<SYSTEM_MESSAGE>\nSkill loaded.\n</SYSTEM_MESSAGE>"
+    )
+    assert derive_session_title([system_message]) == ("", ("BARE_TEXT:system_message",))
+
+
+def test_title_compacted_history_never_titles() -> None:
+    """压缩后首见的会话整条不成题：其后的壳只是当轮请求，成题即被中段文本永久占位."""
+    compacted = (
+        "<COMPACTED_HISTORY>\nSteps up to STEP_10 were compacted to fit the context "
+        "window. Preserved below: the initial user request…\n</COMPACTED_HISTORY>"
+    )
+    shell = "<USER_REQUEST>继续</USER_REQUEST>"
+    for texts in ([compacted, shell], [compacted], [shell, compacted]):
+        assert derive_session_title(texts) == ("", ("COMPACTED_HISTORY_BLOCK",))
+
+
+def test_title_exempt_prefix_applies() -> None:
+    assert derive_session_title([_SHELL_TEXT], ["修复登录"]) == (
+        "",
+        ("EXEMPT_OR_SANITIZED",),
+    )
+    assert derive_session_title([_SHELL_TEXT], ["不会命中"]).title == _USER_TEXT
+
+
+def test_title_inherits_length_cap_and_whitespace_folding() -> None:
+    long_inner = "很长的需求描述" * 200
+    result = derive_session_title([f"<USER_REQUEST>\n{long_inner}\n</USER_REQUEST>"])
+    assert len(result.title) == 600
+    result = derive_session_title(
+        ["<USER_REQUEST>\n第一行  换行\n\t第二行 🚀\n</USER_REQUEST>"]
+    )
+    assert result.title == "第一行 换行 第二行 🚀"
+
+
+def test_title_keeps_inner_tag_text_as_is() -> None:
+    """壳内以标签开头的原文照单成题（与 cc 链路共用推导器，不做专属清洗）."""
+    result = derive_session_title(
+        [f'<USER_REQUEST>\n<SKILL name="x">技能</SKILL> {_USER_TEXT}\n</USER_REQUEST>']
+    )
+    assert result.title == f'<SKILL name="x">技能</SKILL> {_USER_TEXT}'
+
+
+# ── handler：响应后写标题 ──────────────────────────────────────
+
+_HANDLER_LOGGER = "coding.proxy.antigravity_gateway.handler"
+
+
+def _ok_route(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "response": {
+                "responseId": "resp-ok",
+                "modelVersion": "gemini-4-hydrogen",
+                "usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 4},
+            },
+            "traceId": "t",
+        },
+    )
+
+
+def test_nonstream_writes_session_title() -> None:
+    for client, captured, recorder in _make_app(_ok_route):
+        r = client.post(
+            "/api/antigravity/v1internal:generateContent", content=_shell_body()
+        )
+        assert r.status_code == 200
+    assert recorder.title_calls == [(_CONV_ID, _USER_TEXT)]
+    assert recorder.calls[0]["session_key"] == _CONV_ID
+
+
+def test_stream_writes_session_title() -> None:
+    def route(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            content=(
+                b'data: {"response": {"responseId": "resp-s", "usageMetadata": '
+                b'{"promptTokenCount": 42, "candidatesTokenCount": 13}}, "traceId": "t"}\n\n'
+            ),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    for client, captured, recorder in _make_app(route):
+        with client.stream(
+            "POST",
+            "/api/antigravity/v1internal:streamGenerateContent?alt=sse",
+            content=_shell_body(),
+        ) as resp:
+            assert resp.status_code == 200
+            resp.read()
+    assert recorder.title_calls == [(_CONV_ID, _USER_TEXT)]
+
+
+@pytest.mark.parametrize("failure", ["connect", "aread"])
+def test_upstream_failure_still_writes_session_title(failure: str) -> None:
+    """上游不可达与读体断连都落 502：会话照常进 Sessions 页，标题也要在."""
+
+    class _BrokenStream(httpx.AsyncByteStream):
+        async def __aiter__(self):  # type: ignore[override]
+            yield b'{"response": {"resp'
+            raise httpx.ReadError("connection reset mid-body")
+
+    def route(request: httpx.Request) -> httpx.Response:
+        if failure == "connect":
+            raise httpx.ConnectError("refused")
+        return httpx.Response(200, stream=_BrokenStream())
+
+    for client, captured, recorder in _make_app(route):
+        r = client.post(
+            "/api/antigravity/v1internal:generateContent", content=_shell_body()
+        )
+        assert r.status_code == 502
+    assert recorder.title_calls == [(_CONV_ID, _USER_TEXT)]
+    assert len(recorder.calls) == 1
+
+
+def test_no_title_without_conversation_id_or_user_text() -> None:
+    for client, captured, recorder in _make_app(_ok_route):
+        # 非信封体
+        r = client.post(
+            "/api/antigravity/v1internal:loadCodeAssist", content=b'{"meta": true}'
+        )
+        assert r.status_code == 200
+        # 有 user 文本（裸模板或壳内文）但没有 Conversation ID 的辅助请求
+        for text in (
+            "You are a conversation title generator.",
+            f"<USER_REQUEST>{_USER_TEXT}</USER_REQUEST>",
+        ):
+            r = client.post(
+                "/api/antigravity/v1internal:streamGenerateContent",
+                content=_envelope_body(
+                    request_id="req/1",
+                    contents=[{"role": "user", "parts": [{"text": text}]}],
+                ).replace(
+                    b"<user_information>Conversation ID: "
+                    + _CONV_ID.encode()
+                    + b"</user_information>",
+                    b"",
+                ),
+            )
+            assert r.status_code == 200
+        # 带会话 key 但没有 user 文本
+        r = client.post(
+            "/api/antigravity/v1internal:countTokens", content=_envelope_body()
+        )
+        assert r.status_code == 200
+    assert len(recorder.calls) == 4
+    assert recorder.title_calls == []
+
+
+def test_exempt_prefixes_reach_gateway_handler(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    for client, captured, recorder in _make_app(
+        _ok_route, title_exempt_prefixes=[" 修复登录 ", "", "修复登录"]
+    ):
+        with caplog.at_level(logging.DEBUG):
+            r = client.post(
+                "/api/antigravity/v1internal:generateContent", content=_shell_body()
+            )
+        assert r.status_code == 200
+    assert recorder.title_calls == []
+    assert len(recorder.calls) == 1
+
+    # 本模块只记原因码；候选前 60 字符由共用推导器按 cc 链路既有口径记 DEBUG
+    def logs_from(logger_name: str) -> list[str]:
+        return [rec.getMessage() for rec in caplog.records if rec.name == logger_name]
+
+    handler_logs = logs_from(_HANDLER_LOGGER)
+    assert any("reason=EXEMPT_OR_SANITIZED" in m for m in handler_logs)
+    assert not any(_USER_TEXT in m for m in handler_logs)
+    deriver_logs = logs_from("coding.proxy.routing.executor")
+    assert any(
+        "skipped by exempt prefix" in m and _USER_TEXT in m for m in deriver_logs
+    )
+
+
+def test_title_write_failure_does_not_affect_passthrough(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    for client, captured, recorder in _make_app(_ok_route):
+        recorder.set_session_title = AsyncMock(  # type: ignore[method-assign]
+            side_effect=sqlite3.OperationalError("database is locked")
+        )
+        with caplog.at_level(logging.WARNING, logger=_HANDLER_LOGGER):
+            r = client.post(
+                "/api/antigravity/v1internal:generateContent", content=_shell_body()
+            )
+        assert r.status_code == 200
+        assert r.json()["response"]["responseId"] == "resp-ok"
+        assert len(recorder.calls) == 1
+    warnings = [rec for rec in caplog.records if rec.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    # 只留异常类型名与会话 key 前缀，不落标题正文
+    assert "OperationalError" in warnings[0].getMessage()
+    assert _USER_TEXT not in warnings[0].getMessage()
+
+
+def test_recorder_without_title_method_still_relays(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class _NoTitleRecorder(_StubRecorder):
+        @property
+        def set_session_title(self):  # type: ignore[override]
+            raise AttributeError("set_session_title")
+
+    recorder = _NoTitleRecorder()
+    handler = AntigravityGatewayHandler(
+        AntigravityGatewayConfig(enabled=True),
+        usage_recorder=recorder,  # type: ignore[arg-type]
+        transport=httpx.MockTransport(_ok_route),
+    )
+    app = FastAPI()
+    register_antigravity_gateway_routes(app, handler)
+    with (
+        TestClient(app) as client,
+        caplog.at_level(logging.WARNING, logger=_HANDLER_LOGGER),
+    ):
+        r = client.post(
+            "/api/antigravity/v1internal:generateContent", content=_shell_body()
+        )
+        assert r.status_code == 200
+    assert len(recorder.calls) == 1
+    assert any(
+        "session title write failed" in rec.getMessage() for rec in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_cancelled_error_propagates_from_title_write() -> None:
+    class _CancelRecorder(_StubRecorder):
+        async def set_session_title(self, session_key: str, title: str) -> bool:
+            raise asyncio.CancelledError()
+
+    recorder = _CancelRecorder()
+    handler = AntigravityGatewayHandler(
+        AntigravityGatewayConfig(enabled=True),
+        usage_recorder=recorder,  # type: ignore[arg-type]
+    )
+    envelope = parse_request_envelope(_shell_body())
+    with pytest.raises(asyncio.CancelledError):
+        await handler._record_usage(
+            operation="generate_content",
+            endpoint="/v1internal:streamGenerateContent",
+            duration_ms=1,
+            status=200,
+            extraction=ExtractionResult(model_served="m"),
+            evidence_records=None,
+            envelope=envelope,
+        )
+    assert recorder.calls == []
+
+
+def test_client_disconnect_mid_stream_still_writes_title() -> None:
+    """取消生成（GeneratorExit）时 finally 仍结算：用量与标题都不丢."""
+
+    def route(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            content=b'data: {"response": {"candidates": []}}\n\n' * 50,
+            headers={"content-type": "text/event-stream"},
+        )
+
+    for client, captured, recorder in _make_app(route):
+        with client.stream(
+            "POST",
+            "/api/antigravity/v1internal:streamGenerateContent?alt=sse",
+            content=_shell_body(),
+        ) as resp:
+            next(resp.iter_raw())
+    assert recorder.title_calls == [(_CONV_ID, _USER_TEXT)]
+    assert len(recorder.calls) == 1
+
+
+def test_title_skip_reasons_logged_at_debug(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    compacted = (
+        "<COMPACTED_HISTORY>Steps up to STEP_10 were compacted.</COMPACTED_HISTORY>"
+    )
+    for client, captured, recorder in _make_app(_ok_route):
+        with caplog.at_level(logging.DEBUG, logger=_HANDLER_LOGGER):
+            client.post(
+                "/api/antigravity/v1internal:generateContent",
+                content=_envelope_body(
+                    contents=[{"role": "user", "parts": [{"text": compacted}]}]
+                ),
+            )
+            # 只有 model 回合：没有 user 文本，带出 role 分布
+            client.post(
+                "/api/antigravity/v1internal:generateContent",
+                content=_envelope_body(
+                    contents=[{"role": "model", "parts": [{"text": "x"}]}]
+                ),
+            )
+            client.post(
+                "/api/antigravity/v1internal:generateContent",
+                content=_shell_body(conversation_title="Login Contrast Fix"),
+            )
+    messages = [rec.getMessage() for rec in caplog.records]
+    assert any(
+        "reason=COMPACTED_HISTORY_BLOCK" in m
+        and _CONV_ID[:12] in m
+        and compacted not in m
+        for m in messages
+    )
+    assert any("reason=NO_USER_CONTENT roles=model" in m for m in messages)
+    # 客户端标题上线时只记长度，不记正文
+    assert any("carries client title" in m and "len=18" in m for m in messages)
+    assert not any("Login Contrast Fix" in m for m in messages)
+
+
+def test_session_key_prefix_is_log_safe(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """②③级回退 key 取自客户端 requestId：入日志的前缀不留换行等控制字符."""
+    body = json.dumps(
+        {
+            "model": "m",
+            "requestId": "agent/abc\nFORGED-LINE admin=x/1",
+            "request": {"contents": [{"role": "model", "parts": [{"text": "x"}]}]},
+        }
+    ).encode()
+    for client, captured, recorder in _make_app(_ok_route):
+        with caplog.at_level(logging.DEBUG, logger=_HANDLER_LOGGER):
+            r = client.post("/api/antigravity/v1internal:generateContent", content=body)
+        assert r.status_code == 200
+    # 落账 key 不变，只有日志形态被净化
+    assert recorder.calls[0]["session_key"] == "abc\nFORGED-LINE admin=x"
+    messages = [rec.getMessage() for rec in caplog.records]
+    assert any("session=abc?FORGED-L reason=NO_USER_CONTENT" in m for m in messages)
+    assert not any("\n" in m for m in messages)
+
+
+# ── 落库集成与 app 接线 ────────────────────────────────────────
+
+
+def _gateway_config(**extra: Any) -> ProxyConfig:
+    return ProxyConfig(
+        vendors=[{"vendor": "anthropic", "enabled": True}],
+        antigravity_gateway={"enabled": True},
+        **extra,
+    )
+
+
+def test_sessions_api_returns_gateway_title() -> None:
+    """真实 UsageRecorder + TokenLogger：标题落 session_meta，Sessions API 可见."""
+    app = create_app(_gateway_config())
+    # handler 的 httpx client 懒建，首请求前注入 transport 即可，无需改产品代码
+    app.state.antigravity_handler._transport = httpx.MockTransport(_ok_route)
+    with TestClient(app, base_url="http://127.0.0.1:3392") as client:
+        r = client.post(
+            "/api/antigravity/v1internal:generateContent", content=_shell_body()
+        )
+        assert r.status_code == 200
+        sessions = client.get("/api/dashboard/sessions?hours=24&limit=20").json()[
+            "sessions"
+        ]
+    assert [(s["session_key"], s["title"]) for s in sessions] == [
+        (_CONV_ID, _USER_TEXT)
+    ]
+
+
+def test_app_wires_exempt_prefixes_into_gateway_handler() -> None:
+    app = create_app(
+        _gateway_config(
+            session_policies={"title_exempt_prefixes": [" # 目标 ", "", "# 目标"]}
+        )
+    )
+    assert app.state.antigravity_handler._title_exempt_prefixes == ("# 目标",)

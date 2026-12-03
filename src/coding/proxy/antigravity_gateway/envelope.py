@@ -7,7 +7,8 @@ Antigravity 的 Cloud Code ``v1internal`` 协议在标准 Gemini
   "userAgent": "antigravity", "requestType": ..., "request": {...}}``；
   会话身份在内层 ``request.systemInstruction`` 的
   ``Conversation ID: <uuid>`` 标签（信封 ``request.sessionId`` 字段恒为
-  FNV-1a 空串常量，不可用作会话标识）；
+  FNV-1a 空串常量，不可用作会话标识）；首个 user 回合的文本一并带出，
+  供 :mod:`.title` 推导会话标题；
 - 响应（流式 SSE 帧与非流式 JSON 同构）：
   ``{"response": <GenerateContentResponse>, "traceId": ..., "metadata": {}}``；
   真实流存在多行 ``data:``（pretty-printed JSON）与 CRLF 行尾，解析须按
@@ -33,10 +34,13 @@ from ..routing.usage_parser import (
 
 logger = logging.getLogger(__name__)
 
-# systemInstruction 内的稳定会话标签（与 bili / Antigravity 逆向结论对齐）
+# systemInstruction 内的稳定会话标签（与 bili / Antigravity 逆向结论对齐）；
+# 同一行可跟客户端生成的会话标题（``Conversation ID: <uuid>, Title: <title>``），
+# 到行尾或下一个标签为止；只旁路记录供 DEBUG 取证，不参与会话身份与标题写入
 _CONVERSATION_ID_RE = re.compile(
     r"Conversation ID:\s*([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
     r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+    r"(?:,[ \t]*Title:[ \t]*(?P<title>[^\n<]{1,600}))?"
 )
 
 # requestId 已知两种形态（服务端均接受）：
@@ -44,19 +48,43 @@ _CONVERSATION_ID_RE = re.compile(
 #   仓内 vendor 构造: agent/antigravity/{session 16hex}/{seq}
 _REQUEST_ID_PREFIX = "agent/"
 
+# role 与会话 key 前缀取自客户端请求，入日志前只留安全字符
+_SAFE_LOG_TOKEN_RE = re.compile(r"[^A-Za-z0-9_.-]")
+
 
 @dataclass(frozen=True)
 class RequestEnvelope:
-    """v1internal 请求信封的记账视图."""
+    """v1internal 请求信封的记账视图.
+
+    ``user_texts`` / ``client_title`` 携带 prompt 文本，只供会话标题推导与
+    DEBUG 取证；本包的日志只记原因码与长度，不记正文。
+    """
 
     model: str = ""
     session_key: str = ""
     request_id: str = ""
     matched: bool = False
+    # 首个 user Content 的文本 part（会话标题候选，见 :mod:`.title`）
+    user_texts: tuple[str, ...] = ()
+    # 与 Conversation ID 同行的客户端会话标题（未携带时为空）
+    client_title: str = ""
+    # 无 user 文本时 contents 里出现过的 role（DEBUG 取证用）
+    content_roles: tuple[str, ...] = ()
+
+    @property
+    def log_key(self) -> str:
+        """会话 key 前 12 位的日志安全形态.
+
+        ②③级回退 key 取自客户端 requestId，可能含换行等控制字符。
+        """
+        return _SAFE_LOG_TOKEN_RE.sub("?", self.session_key[:12])
 
 
-def _extract_session_key(body: dict[str, Any], request_id: str) -> str:
-    """会话身份三级回退：Conversation ID 标签 → agent/antigravity/{sid}/{seq} → agent/{uuid}."""
+def _extract_session_identity(body: dict[str, Any], request_id: str) -> tuple[str, str]:
+    """会话身份三级回退：Conversation ID 标签 → agent/antigravity/{sid}/{seq} → agent/{uuid}.
+
+    返回 ``(session_key, client_title)``；①级命中时标题取自同一行，②③级回退不带标题。
+    """
     # ① systemInstruction 里的 Conversation ID 标签（跨端点稳定）
     request = body.get("request")
     if isinstance(request, dict):
@@ -68,23 +96,72 @@ def _extract_session_key(body: dict[str, Any], request_id: str) -> str:
                     if isinstance(part, dict) and isinstance(part.get("text"), str):
                         m = _CONVERSATION_ID_RE.search(part["text"])
                         if m:
-                            return m.group(1)
+                            return m.group(1), (m.group("title") or "").strip()
     # ②③ requestId 派生
     if request_id.startswith(_REQUEST_ID_PREFIX):
         remainder = request_id[len(_REQUEST_ID_PREFIX) :]
         segments = remainder.split("/")
         if segments and segments[0]:
             if segments[0] == "antigravity" and len(segments) >= 2 and segments[1]:
-                return segments[1]  # agent/antigravity/{sid}/{seq}
-            return segments[0]  # agent/{uuid}
-    return ""
+                return segments[1], ""  # agent/antigravity/{sid}/{seq}
+            return segments[0], ""  # agent/{uuid}
+    return "", ""
+
+
+def _content_role(content: dict[str, Any]) -> str:
+    """Content 的 role（小写；缺省按 user 语义记空串）."""
+    role = content.get("role")
+    return role.strip().lower() if isinstance(role, str) else ""
+
+
+def _collect_user_texts(request: Any) -> tuple[str, ...]:
+    """收集首个 user Content 的文本 part（会话标题候选）.
+
+    只看 ``contents`` 里第一个 ``role`` 为 user 的 Content：会话开篇意图每请求
+    稳定，也不会把长会话的全部 user 文本钉在内存里。无 ``text`` 键的 part
+    （functionResponse / inlineData）与纯空白文本天然跳过；model 回合（含
+    thought part）因 role 不为 user 不在收集范围。
+    """
+    contents = request.get("contents") if isinstance(request, dict) else None
+    if not isinstance(contents, list):
+        return ()
+    for content in contents:
+        if not isinstance(content, dict) or _content_role(content) not in ("", "user"):
+            continue
+        parts = content.get("parts")
+        if not isinstance(parts, list):
+            return ()
+        return tuple(
+            part["text"]
+            for part in parts
+            if isinstance(part, dict)
+            and isinstance(part.get("text"), str)
+            and part["text"].strip()
+        )
+    return ()
+
+
+def _content_roles(request: Any) -> tuple[str, ...]:
+    """``contents`` 里按序出现过的 role（缺省记 ``<unset>``），仅 DEBUG 取证用."""
+    contents = request.get("contents") if isinstance(request, dict) else None
+    roles: list[str] = []
+    for content in contents if isinstance(contents, list) else []:
+        role = _content_role(content) if isinstance(content, dict) else ""
+        label = _SAFE_LOG_TOKEN_RE.sub("?", role)[:32] if role else "<unset>"
+        if label not in roles:
+            roles.append(label)
+        if len(roles) >= 8:
+            break
+    return tuple(roles)
 
 
 def parse_request_envelope(body_bytes: bytes | None) -> RequestEnvelope:
-    """从请求体提取 ``model`` / ``session_key`` / ``requestId``.
+    """从请求体提取 ``model`` / ``session_key`` / ``requestId`` 与会话标题候选.
 
-    body 非 JSON / 非信封形态（如 countTokens 的精简体）→ ``matched=False``，
-    各字段为空，不影响透传与记账主链路。
+    body 非 JSON / 非 dict → 空信封。缺 ``model`` 或 ``request`` 键的非信封形态
+    （如 countTokens 的精简体）→ ``matched=False``；``model`` / ``session_key`` /
+    ``requestId`` 与标题候选仍按 body 实际内容带出（缺失即为空），是否成题由
+    调用方按 ``session_key`` 决定。
     """
     if not body_bytes:
         return RequestEnvelope()
@@ -97,7 +174,9 @@ def parse_request_envelope(body_bytes: bytes | None) -> RequestEnvelope:
 
     request_id = body.get("requestId")
     request_id = request_id if isinstance(request_id, str) else ""
-    session_key = _extract_session_key(body, request_id)
+    request = body.get("request")
+    session_key, client_title = _extract_session_identity(body, request_id)
+    user_texts = _collect_user_texts(request)
 
     model = body.get("model")
     matched = isinstance(model, str) and bool(model) and "request" in body
@@ -106,6 +185,12 @@ def parse_request_envelope(body_bytes: bytes | None) -> RequestEnvelope:
         session_key=session_key,
         request_id=request_id,
         matched=matched,
+        user_texts=user_texts,
+        client_title=client_title,
+        # 带 session_key 却没有 user 文本时才取 role 分布（定位 wire 形态异常）
+        content_roles=(
+            _content_roles(request) if session_key and not user_texts else ()
+        ),
     )
 
 
