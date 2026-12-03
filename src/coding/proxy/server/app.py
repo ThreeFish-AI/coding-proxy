@@ -254,6 +254,7 @@ def create_app(config: ProxyConfig | None = None) -> FastAPI:
             token_logger=token_logger,
             pricing_table=None,
             usage_recorder=antigravity_usage_recorder,
+            title_exempt_prefixes=config.session_policies.title_exempt_prefixes,
         )
         app.state.antigravity_handler = antigravity_handler
 

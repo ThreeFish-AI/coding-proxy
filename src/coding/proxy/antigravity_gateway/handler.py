@@ -6,8 +6,9 @@
 - **字节级透传** — 请求 / 响应体、query string、认证头原样转发，
   绝不改写（v1internal 为未文档化私有契约，任何改写都可能破坏客户端）；
 - **旁路记账** — 请求侧解析 v1internal 信封取 ``model`` / ``requestId``
-  （session 维度），响应侧 tee 解析 ``usageMetadata`` 落账；
-  解析失败静默降级，不影响主链路；
+  （session 维度）与首个 user 回合文本，响应侧 tee 解析 ``usageMetadata``
+  落账，并据此推导会话标题写入 ``session_meta``；解析失败静默降级，
+  不影响主链路；
 - **身份维度** — 落账 ``client_category='antigravity'``、
   ``vendor='antigravity-gateway'``（与反方向 vendor ``antigravity``
   的 cc 流量区分，避免定价/看板口径串台）；
@@ -43,6 +44,7 @@ from .envelope import (
     parse_request_envelope,
 )
 from .operation import classify_v1internal_path
+from .title import derive_session_title
 
 if TYPE_CHECKING:
     from fastapi import Request
@@ -77,6 +79,7 @@ class AntigravityGatewayHandler:
         usage_recorder: UsageRecorder | None = None,
         *,
         transport: httpx.AsyncBaseTransport | None = None,
+        title_exempt_prefixes: list[str] | None = None,
     ) -> None:
         from ..routing.usage_recorder import UsageRecorder as _UR  # local import
 
@@ -88,6 +91,13 @@ class AntigravityGatewayHandler:
         )
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
+        # 豁免前缀名单：构造期二次归一化（strip + 去空），双重防御配置层
+        # field_validator；存 tuple 以免别名持有配置上的可变 list
+        self._title_exempt_prefixes: tuple[str, ...] = tuple(
+            stripped
+            for p in (title_exempt_prefixes or [])
+            if isinstance(p, str) and (stripped := p.strip())
+        )
 
     # ── 生命周期 ───────────────────────────────────────────────
 
@@ -146,7 +156,7 @@ class AntigravityGatewayHandler:
         body_bytes = await request.body()
         query_string = str(request.url.query)
 
-        # 请求侧信封旁路解析（model / session_key；失败静默）
+        # 请求侧信封旁路解析（model / session_key / 首个 user 回合文本；失败静默）
         envelope = parse_request_envelope(body_bytes)
 
         start_ts = time.perf_counter()
@@ -168,7 +178,7 @@ class AntigravityGatewayHandler:
                 endpoint=endpoint,
                 duration_ms=duration_ms,
                 reason=str(exc),
-                session_key=envelope.session_key,
+                envelope=envelope,
             )
             return FastAPIResponse(
                 content=build_502_response_body(str(exc)),
@@ -206,7 +216,7 @@ class AntigravityGatewayHandler:
                 endpoint=endpoint,
                 duration_ms=duration_ms,
                 reason=str(exc),
-                session_key=envelope.session_key,
+                envelope=envelope,
             )
             return FastAPIResponse(
                 content=build_502_response_body(str(exc)),
@@ -251,7 +261,7 @@ class AntigravityGatewayHandler:
             evidence_records=build_nonstream_evidence_records(
                 vendor=VENDOR_LABEL, extraction=extraction
             ),
-            session_key=envelope.session_key,
+            envelope=envelope,
         )
 
         return FastAPIResponse(
@@ -294,10 +304,59 @@ class AntigravityGatewayHandler:
                 status=upstream_resp.status_code,
                 extraction=extraction,
                 evidence_records=evidence,
-                session_key=request_envelope.session_key,
+                envelope=request_envelope,
             )
 
-    # ── 用量记录（走 UsageRecorder 统一入口） ──────────────────
+    # ── 响应后记账：会话标题 + 用量（走 UsageRecorder 统一入口） ──
+
+    async def _maybe_write_session_title(self, envelope: RequestEnvelope) -> None:
+        """从信封的 user 文本推导会话标题并落库（旁路，失败不影响记账与透传）.
+
+        标题与用量一样在响应之后写入，不占转发前的延迟；会话由 usage_log 行
+        驱动进入 Sessions 页，首写胜出与延迟补写的语义见
+        ``TokenLogger.set_session_title``。不成题时本模块只留 DEBUG 原因码
+        （见 :mod:`.title`），供真机核对 wire 形态；豁免前缀命中时，共用的
+        推导器会按 cc 链路既有口径，在 ``routing.executor`` 的 DEBUG 日志里
+        记录候选前 60 字符。
+        """
+        if self._usage_recorder is None or not envelope.session_key:
+            return
+        if envelope.client_title:
+            logger.debug(
+                "antigravity gateway envelope carries client title: session=%s len=%d",
+                envelope.log_key,
+                len(envelope.client_title),
+            )
+        if not envelope.user_texts:
+            logger.debug(
+                "antigravity gateway session title not derived: session=%s "
+                "reason=NO_USER_CONTENT roles=%s",
+                envelope.log_key,
+                ",".join(envelope.content_roles),
+            )
+            return
+        try:
+            result = derive_session_title(
+                envelope.user_texts, self._title_exempt_prefixes
+            )
+            if result.title:
+                await self._usage_recorder.set_session_title(
+                    envelope.session_key, result.title
+                )
+                return
+            reason = ",".join(result.skipped) or "NO_CANDIDATE"
+        except Exception as exc:
+            logger.warning(
+                "antigravity gateway session title write failed: session=%s %s",
+                envelope.log_key,
+                type(exc).__name__,
+            )
+            return
+        logger.debug(
+            "antigravity gateway session title not derived: session=%s reason=%s",
+            envelope.log_key,
+            reason,
+        )
 
     async def _record_usage(
         self,
@@ -308,8 +367,9 @@ class AntigravityGatewayHandler:
         status: int,
         extraction: ExtractionResult,
         evidence_records: list[dict] | None,
-        session_key: str = "",
+        envelope: RequestEnvelope,
     ) -> None:
+        await self._maybe_write_session_title(envelope)
         if self._usage_recorder is None:
             return
         usage = self._usage_recorder.build_usage_info(
@@ -336,7 +396,7 @@ class AntigravityGatewayHandler:
                 operation=operation,
                 endpoint=endpoint,
                 extra_usage=extraction.extra_usage or None,
-                session_key=session_key,
+                session_key=envelope.session_key,
             )
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning(
@@ -350,8 +410,9 @@ class AntigravityGatewayHandler:
         endpoint: str,
         duration_ms: int,
         reason: str,
-        session_key: str = "",
+        envelope: RequestEnvelope,
     ) -> None:
+        await self._maybe_write_session_title(envelope)
         if self._usage_recorder is None:
             return
         usage = self._usage_recorder.build_usage_info({})
@@ -370,7 +431,7 @@ class AntigravityGatewayHandler:
                 operation=operation,
                 endpoint=endpoint,
                 extra_usage={"failure_reason": reason[:200]},
-                session_key=session_key,
+                session_key=envelope.session_key,
             )
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning(

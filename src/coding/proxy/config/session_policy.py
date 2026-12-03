@@ -164,6 +164,8 @@ class SessionPoliciesConfig(BaseModel):
             "既用于过滤注入式 Prompt（如示例语言指令），也可豁免无信息量的合成"
             "兜底标题（如 [Session]、[Tool call]、[Tool output]）。"
             "大小写敏感的 startswith 匹配，与 title_vendor_bindings 语义一致。"
+            "同时作用于 antigravity_gateway 透传通道的会话标题（首个 user 回合"
+            " <USER_REQUEST> 内文）。"
             "加载时会自动 strip + 去空 + 去重；空字符串前缀会被丢弃"
             "（防空串 startswith 恒真导致全量误豁免）。"
         ),

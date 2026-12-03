@@ -794,12 +794,14 @@ session_policies:
     #   exclude: true
   # 标题前缀 → 供应商自动绑定。
   # 当 Session 标题以指定前缀开头时，自动将该 Session 绑定到对应供应商。
-  # 匹配规则按列表顺序求值，首次匹配生效。
+  # 匹配规则按列表顺序求值，首次匹配生效。仅作用于 /v1/messages 路由链；
+  # antigravity_gateway 透传会话没有路由可绑，不参与自动绑定。
   title_vendor_bindings:
     - prefix: "# 目标"
       vendor: "zhipu"
-  # Session 标题豁免前缀：标题提取每一层（user 文本 / 工具结果 / 图片 / 元数据兜底）
-  # 产出的候选以任一前缀开头则跳过，继续向下一层回退。可豁免无信息量的
+  # Session 标题豁免前缀：路由链标题提取每一层（user 文本 / 工具结果 / 图片 /
+  # 元数据兜底）的候选，以及 antigravity_gateway 透传会话首轮 <USER_REQUEST>
+  # 内文，以任一前缀开头则不写入，路由链继续向下一层回退。可豁免无信息量的
   # 合成兜底标题（如 "[Tool call]"）。大小写敏感 startswith。
   # CC 内部标题探测消息（"Write the title in ..."）已由代码内建识别并
   # 剥离指令取真实载荷，模型名兜底（[Session] <model>）已移除，
