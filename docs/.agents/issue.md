@@ -26,6 +26,7 @@
 | I-014 | Model Bind 下拉缺 GLM 5.4（pricing 与调用记录已有，但内置目录停在 GLM 5.3） | ✅ 已完成 | 2026-11-27 | [详情](#I-014) |
 | I-015 | Dashboard 编辑 Model Calling 并行度时轮询提交半截输入、每次编辑连发两个 PUT | ✅ 已完成 | 2026-11-27 | [详情](#I-015) |
 | I-016 | Overview 分布卡图形区下限 250px 高过 3 行订阅卡，订阅卡底部留白 81px（下限改为 180px，两卡等高） | ✅ 已完成 | 2026-11-28 | [详情](#I-016) |
+| I-017 | Antigravity 透传会话在 Sessions 页 Title 列恒为「–」（gateway 只旁路记账、从不写标题，改为从首个 user 回合的 `<USER_REQUEST>` 内文成题） | ✅ 已完成 | 2026-12-03 | [详情](#I-017) |
 
 ---
 
@@ -617,5 +618,30 @@ Model Calling 改为按 vendor / model 键复用行节点，轮询只改文字�
 **同类问题影响与处理注意事项**
 
 订阅行只有 1 到 2 行（空数据）时，订阅卡仍会被 180px 下限拉高留白，属等高网格的固有表现，不再继续降下限（环会小到难以辨认）。供应商 6 个以上且视口窄于 1300px 时图例折成 3 行，环直径约 99px，仍可辨认。其它「随邻卡等高 + min-height」的组合改动时，同样先算邻卡最矮形态的内容高度。
+
+---
+
+<a id="I-017"></a>
+## I-017：Antigravity 透传会话在 Sessions 页 Title 列恒为「–」（gateway 只旁路记账、从不写标题，改为从首个 user 回合的 `<USER_REQUEST>` 内文成题）
+
+**问题描述**
+
+Sessions 页的 Title 列与展开详情对 Antigravity 会话恒显示「–」（任务 Issue #330）。以点名的会话为例：42 条 `generate_content` 请求、`session_key` 正常落账，`session_meta` 里却没有它的行。`usage.db` 只读核对：antigravity 会话 4 个、有标题 0 个；同期 cc 会话 13582 个、有标题 11835 个。
+
+**表因根因**
+
+表因：`session_meta.title` 的唯一写者是路由链的 `_RouteExecutor._maybe_write_session_title`，`AntigravityGatewayHandler.dispatch` 只用 `parse_request_envelope` 旁路取 model 与 session_key 记账，gateway 侧对 `set_session_title` 零调用。根因：新增客户端通道时没有对照「会话 key、标题、Sessions 视图」三件套逐项核对，标题是 CC 路由链路的既有能力，透传通道只接了会话 key。
+
+**处理方式**
+
+信封解析带出首个 user 回合的文本 part（`RequestEnvelope.user_texts`）；新增 `antigravity_gateway/title.py`，只认以 `<USER_REQUEST>` 开头且闭合的壳内文本，候选交给与 cc 链路同一个 `_derive_title_from_user_texts`（600 字上限、空白折叠、`title_exempt_prefixes` 豁免）；未闭合、空壳、未知 XML 块、裸文本一律不成题，只留 DEBUG 原因码。写入放在响应后的记账路径（`_record_usage` 与 `_record_failure`），数据库争用不拖慢转发；写失败只记 WARNING（异常类型名与会话 key 前 12 位）。`title_exempt_prefixes` 经 `create_app` 注入 gateway handler，`title_vendor_bindings` 不接入（透传会话没有路由可绑）。用例见 `tests/test_antigravity_gateway.py`。
+
+**后续防范**
+
+新增客户端通道时对照三件套清单：会话 key 落账、会话标题写入、Sessions 页列渲染（含非 cc 形态 key 的解析）。标题是「首写胜出、没有修改入口」的数据，准入规则宁可 fail-closed：没有 wire 样本的形态先只记原因码，拿到证据再扩规则。
+
+**同类问题影响与处理注意事项**
+
+标题取的是首条用户请求原文（本机首回合中位数约 211 字符），不是摘要，152px 列宽下靠悬停看全文。拿不到标题的形态：sub-agent 轨迹（无壳）、上下文压缩后才被 proxy 看到的长会话（首条 user 文本以 `<COMPACTED_HISTORY>` 开头）、首回合只有图片；这些靠 DEBUG 原因码取证后再扩规则（#329）。升级前已存在的未压缩会话续聊一轮即自动补写。`scripts/backfill_session_titles.py` 只读 CC 转录，不能用来回填 antigravity 会话。客户端自带的会话标题（`Conversation ID: <uuid>, Title: <title>`）只采证不采用（#326）。gateway 对 executor 私有函数的依赖待抽模块解除（#328）；Sessions 页对非 cc 会话的渲染缺陷见 #327。
 
 ---
