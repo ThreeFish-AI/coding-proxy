@@ -4251,3 +4251,728 @@ class TestSessionModelOverride:
             "anthropic",
             "zhipu",
         ]
+
+
+# ── Model Bind 失败回退（同档模型）─────────────────────────
+
+
+class TestModelBindFailover:
+    """绑定模型的 vendor 故障时，按订阅状态顺序回退到其他 vendor 的同档模型."""
+
+    _GLM_ENTRY = {
+        "label": "GLM 5.4",
+        "model": "glm-5.4",
+        "tiers": ["zhipu"],
+        "vendor": "zhipu",
+    }
+    _OPUS_ENTRY = {
+        "label": "Opus 4.8",
+        "model": "claude-opus-4-8",
+        "tiers": ["anthropic"],
+        "vendor": "anthropic",
+    }
+
+    @staticmethod
+    def _mapped_vendor(name: str, rules: dict[str, str], *, native: bool):
+        """带真实映射行为的 mock vendor：rules 为 {请求名: 落地名}，未命中走 default."""
+        vendor = _mock_vendor(name)
+        default = f"{name}-default"
+
+        def _with_reason(model: str):
+            if model in rules:
+                return rules[model], "exact"
+            return default, "default"
+
+        vendor.map_model_with_reason = MagicMock(side_effect=_with_reason)
+        vendor.map_model = MagicMock(side_effect=lambda m: _with_reason(m)[0])
+        vendor.supports_model = MagicMock(
+            side_effect=lambda m: (
+                _with_reason(m)[1] == "exact" or m.startswith("glm-")
+                if native
+                else m.startswith("claude-")
+            )
+        )
+        return vendor
+
+    @classmethod
+    def _chain(
+        cls, entry, *, bound: str, zhipu_resp=None, order=("zhipu", "anthropic")
+    ):
+        resolver = SessionPolicyResolver()
+        resolver.upsert("s1", list(entry["tiers"]), model=bound)
+        zhipu = cls._mapped_vendor(
+            "zhipu",
+            {
+                "glm-5.4": "glm-5.4",
+                "claude-opus-4-8": "glm-5.4",
+                "claude-sonnet-4-6": "glm-5.3-flash",
+            },
+            native=True,
+        )
+        anth = cls._mapped_vendor(
+            "anthropic",
+            {
+                "claude-opus-4-8": "claude-opus-4-8",
+                "claude-sonnet-4-6": "claude-sonnet-4-6",
+            },
+            native=False,
+        )
+        if zhipu_resp is not None:
+            zhipu.send_message = AsyncMock(return_value=zhipu_resp)
+            zhipu.should_trigger_failover = MagicMock(return_value=True)
+        vendors = {"zhipu": zhipu, "anthropic": anth}
+        router = MagicMock()
+        router.get_known_models.return_value = [entry]
+        tiers = [_make_tier(vendors[n]) for n in order]
+        exec_inst = _executor(tiers, router=router, session_policy_resolver=resolver)
+        return exec_inst, zhipu, anth
+
+    @staticmethod
+    def _body(model="claude-opus-4-8"):
+        return {
+            "model": model,
+            "metadata": {"user_id": "s1"},
+            "messages": [{"role": "user", "content": "hi"}],
+        }
+
+    @staticmethod
+    def _resp(status: int, *, err_type="rate_limit_error", msg="quota exceeded"):
+        return VendorResponse(
+            status_code=status,
+            raw_body=b"{}",
+            error_type=err_type,
+            error_message=msg,
+        )
+
+    # ── 核心：429 / 529 / 额度用光 → 回退到下一 vendor 的同档模型 ──
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "err_type", "msg"),
+        [
+            (429, "rate_limit_error", "rate limited"),
+            (529, "overloaded_error", "overloaded"),
+            (429, "rate_limit_error", "usage cap reached, quota exceeded"),
+        ],
+    )
+    async def test_glm_bound_429_falls_back_to_anthropic_same_level(
+        self, status, err_type, msg
+    ):
+        exec_inst, zhipu, anth = self._chain(
+            self._GLM_ENTRY,
+            bound="glm-5.4",
+            zhipu_resp=self._resp(status, err_type=err_type, msg=msg),
+        )
+        resp = await exec_inst.execute_message(self._body("claude-opus-4-8"), {})
+        assert resp.status_code == 200
+        assert zhipu.send_message.call_args[0][0]["model"] == "glm-5.4"
+        # anthropic 不认识 glm-5.4：按绑定档位（opus）发 claude 名，而不是 glm-5.4
+        assert anth.send_message.call_args[0][0]["model"] == "claude-opus-4-8"
+
+    @pytest.mark.asyncio
+    async def test_fallback_uses_canonical_name_when_client_level_differs(self):
+        """绑 GLM-5.4（opus 档）而客户端发 sonnet：回退发 opus 规范名."""
+        exec_inst, zhipu, anth = self._chain(
+            self._GLM_ENTRY,
+            bound="glm-5.4",
+            zhipu_resp=self._resp(429),
+        )
+        resp = await exec_inst.execute_message(self._body("claude-sonnet-4-6"), {})
+        assert resp.status_code == 200
+        assert anth.send_message.call_args[0][0]["model"] == "claude-opus-4-8"
+
+    @pytest.mark.asyncio
+    async def test_claude_bound_falls_back_to_zhipu_same_level(self):
+        """反向：绑 Opus（锁 anthropic）故障，回退 zhipu，其映射落到 GLM-5.4."""
+        exec_inst, zhipu, anth = self._chain(
+            self._OPUS_ENTRY,
+            bound="claude-opus-4-8",
+            order=("anthropic", "zhipu"),
+        )
+        anth.send_message = AsyncMock(
+            return_value=self._resp(529, err_type="overloaded_error")
+        )
+        anth.should_trigger_failover = MagicMock(return_value=True)
+        resp = await exec_inst.execute_message(self._body("claude-opus-4-8"), {})
+        assert resp.status_code == 200
+        assert anth.send_message.call_args[0][0]["model"] == "claude-opus-4-8"
+        sent = zhipu.send_message.call_args[0][0]["model"]
+        assert sent == "claude-opus-4-8"  # zhipu 自己的映射负责落到 glm-5.4
+        assert zhipu.map_model(sent) == "glm-5.4"
+
+    @pytest.mark.asyncio
+    async def test_breaker_open_bound_vendor_is_skipped_to_fallback(self):
+        """绑定 vendor 熔断打开：不再显式失败，直接由后续 vendor 接单."""
+        from coding.proxy.routing.circuit_breaker import CircuitBreaker
+
+        exec_inst, zhipu, anth = self._chain(self._GLM_ENTRY, bound="glm-5.4")
+        cb = CircuitBreaker(
+            failure_threshold=1,
+            recovery_timeout_seconds=300,
+            success_threshold=1,
+            max_recovery_seconds=600,
+            vendor_name="zhipu",
+        )
+        exec_inst._tiers[0].circuit_breaker = cb
+        exec_inst._tiers[0].record_failure(retry_after_seconds=300)
+        resp = await exec_inst.execute_message(self._body("claude-opus-4-8"), {})
+        assert resp.status_code == 200
+        zhipu.send_message.assert_not_called()
+        assert anth.send_message.call_args[0][0]["model"] == "claude-opus-4-8"
+
+    @pytest.mark.asyncio
+    async def test_stream_falls_back_to_next_vendor_same_level(self):
+        exec_inst, zhipu, anth = self._chain(self._GLM_ENTRY, bound="glm-5.4")
+        zhipu.should_trigger_failover = MagicMock(return_value=True)
+        request = httpx.Request("POST", "https://z.example/v1/messages")
+        response = httpx.Response(
+            429,
+            request=request,
+            json={"error": {"type": "rate_limit_error", "message": "slow down"}},
+        )
+
+        async def _zhipu_stream(b, h):
+            raise httpx.HTTPStatusError("429", request=request, response=response)
+            yield b""  # pragma: no cover
+
+        captured: dict = {}
+
+        async def _anth_stream(b, h):
+            captured["model"] = b.get("model")
+            yield b"ok"
+
+        zhipu.send_message_stream = _zhipu_stream
+        anth.send_message_stream = _anth_stream
+        chunks = [
+            (c, t)
+            async for c, t in exec_inst.execute_stream(
+                self._body("claude-opus-4-8"), {}
+            )
+        ]
+        assert chunks == [(b"ok", "anthropic")]
+        assert captured["model"] == "claude-opus-4-8"
+
+    # ── 链序：绑定 vendor 置头，其余按订阅状态当前顺序 ──
+
+    @pytest.mark.asyncio
+    async def test_chain_is_bound_vendor_first_then_subscription_order(self):
+        zh = _mock_vendor("zhipu")
+        an = _mock_vendor("anthropic")
+        co = _mock_vendor("copilot")
+        for v in (zh, an, co):
+            v.supports_model = MagicMock(return_value=True)
+        resolver = SessionPolicyResolver()
+        resolver.upsert("s1", ["zhipu"], model="glm-5.4")
+        router = MagicMock()
+        router.get_known_models.return_value = [self._GLM_ENTRY]
+        tiers = [
+            _make_tier(co),
+            _make_tier(an),
+            _make_tier(zh),
+        ]  # 订阅顺序 copilot > anthropic > zhipu
+        exec_inst = _executor(tiers, router=router, session_policy_resolver=resolver)
+        assert [t.name for t in exec_inst._resolve_effective_tiers("s1")] == [
+            "zhipu",
+            "copilot",
+            "anthropic",
+        ]
+        # 订阅状态顺序变更（Overview 拖拽）后，尾部立即跟随
+        tiers[:] = [tiers[1], tiers[2], tiers[0]]  # anthropic > zhipu > copilot
+        assert [t.name for t in exec_inst._resolve_effective_tiers("s1")] == [
+            "zhipu",
+            "anthropic",
+            "copilot",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_explicit_vendor_order_is_honored_then_tail(self):
+        zh, an, co = (
+            _mock_vendor("zhipu"),
+            _mock_vendor("anthropic"),
+            _mock_vendor("copilot"),
+        )
+        resolver = SessionPolicyResolver()
+        resolver.upsert("s1", ["copilot", "zhipu"], model="glm-5.4")
+        router = MagicMock()
+        router.get_known_models.return_value = [self._GLM_ENTRY]
+        exec_inst = _executor(
+            [_make_tier(zh), _make_tier(an), _make_tier(co)],
+            router=router,
+            session_policy_resolver=resolver,
+        )
+        assert [t.name for t in exec_inst._resolve_effective_tiers("s1")] == [
+            "copilot",
+            "zhipu",
+            "anthropic",
+        ]
+
+    # ── 全链失败 / 不可回退错误 / 档位未知 ──
+
+    @pytest.mark.asyncio
+    async def test_all_tiers_fail_returns_last_error(self):
+        exec_inst, zhipu, anth = self._chain(
+            self._GLM_ENTRY, bound="glm-5.4", zhipu_resp=self._resp(429)
+        )
+        anth.send_message = AsyncMock(
+            return_value=self._resp(529, err_type="overloaded_error")
+        )
+        anth.should_trigger_failover = MagicMock(return_value=True)
+        resp = await exec_inst.execute_message(self._body("claude-opus-4-8"), {})
+        assert resp.status_code == 529
+        zhipu.send_message.assert_called_once()
+        anth.send_message.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_semantic_rejection_falls_back_like_default(self):
+        """invalid_request_error 型 400 属语义拒绝：绑定会话与 Default 同样换下一层."""
+        exec_inst, zhipu, anth = self._chain(
+            self._GLM_ENTRY,
+            bound="glm-5.4",
+            zhipu_resp=self._resp(400, err_type="invalid_request_error", msg="bad"),
+        )
+        resp = await exec_inst.execute_message(self._body("claude-opus-4-8"), {})
+        assert resp.status_code == 200
+        assert anth.send_message.call_args[0][0]["model"] == "claude-opus-4-8"
+
+    @pytest.mark.asyncio
+    async def test_non_failover_error_on_bound_vendor_is_returned_as_is(self):
+        """不触发 failover 的错误（如 404）原样返回，不换 vendor（与 Default 一致）."""
+        exec_inst, zhipu, anth = self._chain(
+            self._GLM_ENTRY,
+            bound="glm-5.4",
+            zhipu_resp=self._resp(404, err_type="not_found_error", msg="gone"),
+        )
+        zhipu.should_trigger_failover = MagicMock(return_value=False)
+        resp = await exec_inst.execute_message(self._body("claude-opus-4-8"), {})
+        assert resp.status_code == 404
+        anth.send_message.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_unknown_level_fallback_sends_client_model(self):
+        """自定义模型档位反查不到：回退 tier 收到客户端原模型（等同 Default）."""
+        entry = {
+            "label": "FT",
+            "model": "my-private-ft",
+            "tiers": ["zhipu"],
+            "vendor": "custom",
+        }
+        exec_inst, zhipu, anth = self._chain(
+            entry, bound="my-private-ft", zhipu_resp=self._resp(429)
+        )
+        zhipu.supports_model = MagicMock(return_value=True)
+        resp = await exec_inst.execute_message(self._body("claude-sonnet-4-6"), {})
+        assert resp.status_code == 200
+        assert zhipu.send_message.call_args[0][0]["model"] == "my-private-ft"
+        assert anth.send_message.call_args[0][0]["model"] == "claude-sonnet-4-6"
+
+    # ── 不变量：Default / 在途 / 记录口径 ──
+
+    @pytest.mark.asyncio
+    async def test_default_without_binding_is_unchanged(self):
+        exec_inst, zhipu, anth = self._chain(self._GLM_ENTRY, bound="glm-5.4")
+        exec_inst._policy_resolver.remove("s1")
+        zhipu.send_message = AsyncMock(return_value=self._resp(429))
+        zhipu.should_trigger_failover = MagicMock(return_value=True)
+        resp = await exec_inst.execute_message(self._body("claude-opus-4-8"), {})
+        assert resp.status_code == 200
+        # 无绑定：两个 tier 都收到客户端原模型
+        assert zhipu.send_message.call_args[0][0]["model"] == "claude-opus-4-8"
+        assert anth.send_message.call_args[0][0]["model"] == "claude-opus-4-8"
+
+    @pytest.mark.asyncio
+    async def test_client_body_is_not_mutated_by_per_tier_rewrite(self):
+        exec_inst, zhipu, anth = self._chain(
+            self._GLM_ENTRY, bound="glm-5.4", zhipu_resp=self._resp(429)
+        )
+        body = self._body("claude-sonnet-4-6")
+        await exec_inst.execute_message(body, {})
+        assert body["model"] == "claude-sonnet-4-6"
+
+    @pytest.mark.asyncio
+    async def test_usage_is_recorded_against_actual_tier_model(self):
+        """成功落账的 model_requested 取实际发给接单 tier 的模型."""
+        recorder = UsageRecorder()
+        recorder.record = AsyncMock()
+        exec_inst, zhipu, anth = self._chain(
+            self._GLM_ENTRY, bound="glm-5.4", zhipu_resp=self._resp(429)
+        )
+        exec_inst._recorder = recorder
+        await exec_inst.execute_message(self._body("claude-opus-4-8"), {})
+        ok_calls = [c for c in recorder.record.call_args_list if c.args[5] is True]
+        assert ok_calls
+        args = ok_calls[-1].args
+        assert args[0] == "anthropic"  # vendor
+        assert args[1] == "claude-opus-4-8"  # model_requested = 回退 tier 实际请求模型
+        assert args[7] == "zhipu"  # failover_from
+
+    @pytest.mark.asyncio
+    async def test_no_drift_warning_on_level_fallback(self, caplog):
+        """档位回退是预期行为，不得触发「Session model drift」告警."""
+        exec_inst, zhipu, anth = self._chain(
+            self._GLM_ENTRY, bound="glm-5.4", zhipu_resp=self._resp(429)
+        )
+        with caplog.at_level("WARNING"):
+            await exec_inst.execute_message(self._body("claude-opus-4-8"), {})
+        assert not any("Session model drift" in r.message for r in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_fallback_is_logged_at_info(self, caplog):
+        exec_inst, zhipu, anth = self._chain(
+            self._GLM_ENTRY, bound="glm-5.4", zhipu_resp=self._resp(429)
+        )
+        with caplog.at_level("INFO"):
+            await exec_inst.execute_message(self._body("claude-opus-4-8"), {})
+        lines = [
+            r.message for r in caplog.records if "Model Bind fallback" in r.message
+        ]
+        assert lines
+        assert "glm-5.4" in lines[0] and "claude-opus-4-8" in lines[0]
+        assert "anthropic" in lines[0]
+
+    @pytest.mark.asyncio
+    async def test_failover_log_names_actual_next_tier(self, caplog):
+        """failover 日志的「→ next」取有效链路下一个 tier（而非全局顺序索引）."""
+        zh, an, co = (
+            _mock_vendor("zhipu"),
+            _mock_vendor("anthropic"),
+            _mock_vendor("copilot"),
+        )
+        for v in (zh, an, co):
+            v.supports_model = MagicMock(return_value=True)
+        zh.send_message = AsyncMock(return_value=self._resp(429))
+        zh.should_trigger_failover = MagicMock(return_value=True)
+        resolver = SessionPolicyResolver()
+        resolver.upsert("s1", ["zhipu"], model="glm-5.4")
+        router = MagicMock()
+        router.get_known_models.return_value = [self._GLM_ENTRY]
+        # 全局顺序 copilot > anthropic > zhipu；有效链路 zhipu > copilot > anthropic
+        exec_inst = _executor(
+            [_make_tier(co), _make_tier(an), _make_tier(zh)],
+            router=router,
+            session_policy_resolver=resolver,
+        )
+        with caplog.at_level("WARNING"):
+            await exec_inst.execute_message(self._body("claude-opus-4-8"), {})
+        msgs = [r.message for r in caplog.records if "failing over" in r.message]
+        assert msgs and "next: copilot" in msgs[0]
+
+    def test_no_compatible_message_has_no_stale_lock_wording(self):
+        from coding.proxy.routing.executor import _no_compatible_message
+
+        msg = _no_compatible_message([], "glm-5.4")
+        assert "glm-5.4" in msg
+        assert "锁定" not in msg
+
+
+class TestModelBindFailoverRealVendors:
+    """真实 vendor 类 + 真实默认 model_mapping 的回退回归（mock 的 supports_model 会掩盖问题）."""
+
+    @staticmethod
+    def _build(order, *, entries=(), bindable=None):
+        from pathlib import Path
+
+        import yaml
+
+        import coding.proxy.config as cfg_pkg
+        from coding.proxy.config.routing import ModelMappingRule
+        from coding.proxy.config.schema import (
+            AnthropicConfig,
+            AntigravityConfig,
+            CopilotConfig,
+            FailoverConfig,
+            ZhipuConfig,
+        )
+        from coding.proxy.config.session_policy import BindableModel
+        from coding.proxy.routing.model_mapper import ModelMapper
+        from coding.proxy.vendors.anthropic import AnthropicVendor
+        from coding.proxy.vendors.antigravity import AntigravityVendor
+        from coding.proxy.vendors.copilot import CopilotVendor
+        from coding.proxy.vendors.model_catalog import (
+            builtin_identity_rules,
+            compose_bindable_catalog,
+        )
+        from coding.proxy.vendors.zhipu import ZhipuVendor
+
+        cfg = yaml.safe_load(
+            (Path(cfg_pkg.__file__).parent / "config.default.yaml").read_text()
+        )
+        rules = [ModelMappingRule(**r) for r in cfg["model_mapping"]]
+        configured = (
+            [BindableModel(**e) for e in cfg["session_policies"]["bindable_models"]]
+            if bindable is None
+            else [BindableModel(**e) for e in bindable]
+        )
+        configured += [BindableModel(**e) for e in entries]
+        catalog = compose_bindable_catalog(list(order), configured, None)
+        mapper = ModelMapper([*rules, *builtin_identity_rules(catalog, rules)])
+        fo = FailoverConfig()
+        makers = {
+            "zhipu": lambda: ZhipuVendor(ZhipuConfig(api_key="k"), mapper, fo),
+            "anthropic": lambda: AnthropicVendor(AnthropicConfig(), fo),
+            "copilot": lambda: CopilotVendor(
+                CopilotConfig(github_token="x"), fo, mapper
+            ),
+            "antigravity": lambda: AntigravityVendor(AntigravityConfig(), fo, mapper),
+        }
+        vendors = {n: makers[n]() for n in order}
+        router = MagicMock()
+        router.get_known_models.return_value = catalog
+        resolver = SessionPolicyResolver()
+        recorder = UsageRecorder()
+        recorder.record = AsyncMock()
+        executor = _executor(
+            [_make_tier(vendors[n]) for n in order],
+            router=router,
+            session_policy_resolver=resolver,
+            recorder=recorder,
+        )
+        return executor, vendors, catalog, resolver, recorder
+
+    @staticmethod
+    def _spy(vendors, script=None):
+        calls: list[tuple[str, str]] = []
+
+        def make(name):
+            async def _send(body, headers):
+                calls.append((name, body.get("model")))
+                return (script or {}).get(
+                    name,
+                    VendorResponse(
+                        status_code=200,
+                        raw_body=b"{}",
+                        usage=UsageInfo(input_tokens=1, output_tokens=1),
+                    ),
+                )
+
+            return _send
+
+        for name, vendor in vendors.items():
+            vendor.send_message = make(name)
+        return calls
+
+    @staticmethod
+    def _err(status, err_type="rate_limit_error", msg="rate limited"):
+        return VendorResponse(
+            status_code=status, raw_body=b"{}", error_type=err_type, error_message=msg
+        )
+
+    @staticmethod
+    def _body(model="claude-opus-4-8"):
+        return {
+            "model": model,
+            "metadata": {"user_id": "s1"},
+            "messages": [{"role": "user", "content": "hi"}],
+        }
+
+    @pytest.mark.asyncio
+    async def test_ownerless_custom_model_is_not_rewritten_on_first_tier(self):
+        """复审 #1：无归属自定义条目，首个 tier 不认识就跳过，而不是被换成 claude 名作答."""
+        ex, vendors, _, resolver, _ = self._build(
+            ["anthropic", "zhipu"],
+            entries=[{"label": "GLM 5.5", "model": "glm-5.5", "tiers": []}],
+        )
+        resolver.upsert("s1", [], model="glm-5.5")
+        calls = self._spy(vendors)
+        resp = await ex.execute_message(self._body(), {})
+        assert resp.status_code == 200
+        assert calls == [("zhipu", "glm-5.5")]
+
+    @pytest.mark.asyncio
+    async def test_custom_model_without_catalog_entry_via_config_policy(self):
+        """复审 #1 变体：配置策略只写 model、目录里没有该条目."""
+        from coding.proxy.config.session_policy import SessionPolicy, SessionPolicyMatch
+
+        ex, vendors, _, _, _ = self._build(["anthropic", "zhipu"], bindable=[])
+        ex._policy_resolver = SessionPolicyResolver(
+            [
+                SessionPolicy(
+                    name="cfg",
+                    match=SessionPolicyMatch(session_keys=["s1"]),
+                    tiers=[],
+                    model="glm-5.4",
+                )
+            ]
+        )
+        calls = self._spy(vendors)
+        resp = await ex.execute_message(self._body(), {})
+        assert resp.status_code == 200
+        assert [c[0] for c in calls] == ["zhipu"]
+
+    @pytest.mark.asyncio
+    async def test_custom_model_pinned_vendor_429_does_not_leak_name_to_anthropic(self):
+        """复审 #2：归属 vendor 429 后，回退到 anthropic 的是客户端模型，不是自定义名."""
+        ex, vendors, _, resolver, _ = self._build(
+            ["zhipu", "anthropic"],
+            entries=[{"label": "FT", "model": "my-private-ft", "tiers": ["zhipu"]}],
+        )
+        resolver.upsert("s1", ["zhipu"], model="my-private-ft")
+        calls = self._spy(vendors, script={"zhipu": self._err(429)})
+        resp = await ex.execute_message(self._body("claude-opus-4-8"), {})
+        assert resp.status_code == 200
+        assert calls == [("zhipu", "my-private-ft"), ("anthropic", "claude-opus-4-8")]
+
+    @pytest.mark.asyncio
+    async def test_unknown_name_never_trips_healthy_vendor_breaker(self):
+        """复审 #2：错误的自定义名不应作为请求发给健康的回退 vendor 而累计其熔断."""
+        from coding.proxy.routing.circuit_breaker import CircuitBreaker
+
+        ex, vendors, _, resolver, _ = self._build(
+            ["zhipu", "anthropic"],
+            entries=[{"label": "FT", "model": "my-private-ft", "tiers": ["zhipu"]}],
+        )
+        resolver.upsert("s1", ["zhipu"], model="my-private-ft")
+        ex._tiers[1].circuit_breaker = CircuitBreaker(
+            failure_threshold=2,
+            recovery_timeout_seconds=300,
+            success_threshold=1,
+            max_recovery_seconds=600,
+            vendor_name="anthropic",
+        )
+        calls = self._spy(
+            vendors,
+            script={
+                "zhipu": self._err(429),
+                "anthropic": self._err(404, "not_found_error", "model: my-private-ft"),
+            },
+        )
+        for _ in range(3):
+            await ex.execute_message(self._body("claude-opus-4-8"), {})
+        sent_to_anthropic = [m for v, m in calls if v == "anthropic"]
+        assert sent_to_anthropic and set(sent_to_anthropic) == {"claude-opus-4-8"}
+
+    @pytest.mark.asyncio
+    async def test_glm_bound_falls_back_to_real_anthropic_same_level(self):
+        """真实 vendor + 示例映射：GLM-5.4（opus 档）故障 → anthropic 收到 opus 规范名."""
+        from coding.proxy.config.routing import ModelMappingRule
+
+        ex, vendors, _, resolver, _ = self._build(["zhipu", "anthropic"])
+        # 用户示例口径：opus 档落到 glm-5.4（默认配置落到 glm-5.2，故显式覆盖）
+        vendors["zhipu"]._model_mapper._rules.insert(
+            0,
+            ModelMappingRule(
+                pattern="claude-opus-.*",
+                target="glm-5.4",
+                is_regex=True,
+                vendors=["zhipu"],
+            ),
+        )
+        vendors["zhipu"]._model_mapper._compiled["claude-opus-.*"] = __import__(
+            "re"
+        ).compile("claude-opus-.*")
+        resolver.upsert("s1", ["zhipu"], model="glm-5.4")
+        calls = self._spy(vendors, script={"zhipu": self._err(429)})
+        resp = await ex.execute_message(self._body("claude-sonnet-4-6"), {})
+        assert resp.status_code == 200
+        assert calls == [("zhipu", "glm-5.4"), ("anthropic", "claude-opus-4-8")]
+
+    @pytest.mark.asyncio
+    async def test_head_breaker_open_logs_fallback_source(self, caplog):
+        """复审 #4：链头因熔断被 gate 跳过时，回退接单仍有 INFO 日志标注来源.
+
+        落账口径与 Default 一致：链头被 gate 跳过不算「请求内失败」，不记 failover。
+        """
+        from coding.proxy.routing.circuit_breaker import CircuitBreaker
+
+        ex, vendors, _, resolver, recorder = self._build(["zhipu", "anthropic"])
+        resolver.upsert("s1", ["zhipu"], model="glm-5.4")
+        cb = CircuitBreaker(
+            failure_threshold=1,
+            recovery_timeout_seconds=300,
+            success_threshold=1,
+            max_recovery_seconds=600,
+            vendor_name="zhipu",
+        )
+        ex._tiers[0].circuit_breaker = cb
+        ex._tiers[0].record_failure(retry_after_seconds=300)
+        calls = self._spy(vendors)
+        with caplog.at_level("INFO"):
+            resp = await ex.execute_message(self._body("claude-opus-4-8"), {})
+        assert resp.status_code == 200
+        assert [c[0] for c in calls] == ["anthropic"]
+        args = recorder.record.call_args.args
+        assert args[0] == "anthropic"
+        assert args[5] is True  # success
+        assert args[6] is False  # failover：与 Default 同口径
+        assert args[7] is None  # failover_from
+        lines = [
+            r.message for r in caplog.records if "Model Bind fallback" in r.message
+        ]
+        assert lines and "took over from zhipu" in lines[0]
+
+    @pytest.mark.asyncio
+    async def test_head_serving_normally_is_not_logged_as_fallback(self, caplog):
+        ex, vendors, _, resolver, recorder = self._build(["zhipu", "anthropic"])
+        resolver.upsert("s1", ["zhipu"], model="glm-5.4")
+        calls = self._spy(vendors)
+        with caplog.at_level("INFO"):
+            await ex.execute_message(self._body("claude-opus-4-8"), {})
+        assert calls == [("zhipu", "glm-5.4")]
+        assert not any("Model Bind fallback" in r.message for r in caplog.records)
+        assert recorder.record.call_args.args[6] is False  # failover
+        assert recorder.record.call_args.args[7] is None  # failover_from
+
+    @pytest.mark.asyncio
+    async def test_levelless_claude_bound_does_not_leak_raw_name_to_antigravity(self):
+        """复审 #3：档位未知的 claude-* 绑定（如 fable），回退 tier 收客户端模型而非原名.
+
+        Antigravity 对未知 claude-* 名走 default 回退被静默改写为端点默认模型。
+        """
+        ex, vendors, _, resolver, _ = self._build(["anthropic", "antigravity", "zhipu"])
+        resolver.upsert("s1", ["anthropic"], model="claude-fable-5-1")
+        calls = self._spy(vendors, script={"anthropic": self._err(429)})
+        resp = await ex.execute_message(self._body("claude-opus-4-8"), {})
+        assert resp.status_code == 200
+        assert calls == [
+            ("anthropic", "claude-fable-5-1"),
+            ("antigravity", "claude-opus-4-8"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_vendor_owned_resolution_does_not_trigger_drift_on_normal_fallback(
+        self, caplog
+    ):
+        """复审 #3：Copilot/Anthropic 等自有解析的 vendor 正常回退，served 名形式不同不告警."""
+        from coding.proxy.vendors.base import VendorResponse as VR
+
+        ex, vendors, _, resolver, _ = self._build(["zhipu", "copilot"])
+        resolver.upsert("s1", ["zhipu"], model="glm-5.4")
+        calls = self._spy(
+            vendors,
+            script={
+                "zhipu": self._err(429),
+                "copilot": VR(
+                    status_code=200,
+                    raw_body=b"{}",
+                    usage=UsageInfo(input_tokens=1, output_tokens=1),
+                    model_served="claude-opus-4.6",
+                ),
+            },
+        )
+        with caplog.at_level("WARNING"):
+            resp = await ex.execute_message(self._body("claude-opus-4-8"), {})
+        assert resp.status_code == 200
+        assert [c[0] for c in calls] == ["zhipu", "copilot"]
+        assert not any("Session model drift" in r.message for r in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_policy_naming_unknown_vendor_still_serves_via_supporting_tier(self):
+        """复审缺口：策略点名的 vendor 不在链路里，认识模型的 tier 仍接单，其余跳过."""
+        ex, vendors, _, resolver, _ = self._build(["zhipu", "anthropic"])
+        resolver.upsert("s1", ["ghost"], model="glm-5.4")
+        calls = self._spy(vendors)
+        resp = await ex.execute_message(self._body("claude-opus-4-8"), {})
+        assert resp.status_code == 200
+        assert calls == [("zhipu", "glm-5.4")]
+
+    @pytest.mark.asyncio
+    async def test_nobody_supports_bound_model_error_names_the_model(self):
+        """没有任何 vendor 认识绑定模型：错误点明绑定模型，而不是套用「客户端/MCP 能力」旧文案."""
+        from coding.proxy.vendors.base import NoCompatibleVendorError
+
+        ex, vendors, _, resolver, _ = self._build(["anthropic", "copilot"])
+        resolver.upsert("s1", ["zhipu"], model="glm-5.4")  # 归属 vendor 未启用
+        self._spy(vendors)
+        with pytest.raises(NoCompatibleVendorError) as err:
+            await ex.execute_message(self._body("claude-opus-4-8"), {})
+        assert "glm-5.4" in str(err.value)
+        assert "客户端/MCP" not in str(err.value)

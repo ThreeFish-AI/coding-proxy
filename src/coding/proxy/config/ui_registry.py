@@ -608,7 +608,7 @@ REGISTRY += [
         "session_policies.bindable_models.*.tiers",
         "Tiers",
         "list",
-        "随绑定重排的 vendor 优先级，留空继承内置目录锁定值",
+        "绑定后优先承接的 vendor；留空继承内置目录归属值，故障时按订阅顺序回退",
         enum=list(_VENDOR_TYPES),
     ),
     _f(

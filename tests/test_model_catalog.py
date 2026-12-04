@@ -1,8 +1,8 @@
-"""内置 vendor 模型目录与 Model Bind vendor.model 锁定语义测试.
+"""内置 vendor 模型目录与 Model Bind 归属 vendor 语义测试.
 
 覆盖 :mod:`coding.proxy.vendors.model_catalog` 的合成/identity 规则、
-vendor ``supports_model`` 判定矩阵、executor 严格链与模型门控、
-ModelMapper identity 命中优先级。
+vendor ``supports_model`` 判定矩阵、executor 链头（归属 vendor）+ 尾部
+（订阅顺序）链路与同档模型换算、ModelMapper identity 命中优先级。
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ class TestComposeCatalog:
         assert glm["tiers"] == ["zhipu"]
 
     def test_config_override_empty_tiers_inherits_builtin_lock(self):
-        """config 同名条目 tiers 留空 → 继承内置目录的锁定 tiers."""
+        """config 同名条目 tiers 留空 → 继承内置目录的归属 tiers."""
         cat = compose_bindable_catalog(["zhipu"], [_cfg("GLM", "glm-5.3")])
         glm = next(e for e in cat if e["model"] == "glm-5.3")
         assert glm["tiers"] == ["zhipu"]
@@ -312,75 +312,89 @@ class TestSupportsModel:
         assert v.supports_model("minimax-m2.7") is False
 
 
-# ── executor 严格链与模型门控 ────────────────────────────────
+# ── executor 链头 + 尾部链路与模型换算 ──────────────────────
 
 
 @pytest.mark.asyncio
-async def test_gate_skips_tier_not_supporting_bound_model():
-    """绑定模型不被该 tier vendor 支持时 skip 并记因（模型门控）."""
-    from coding.proxy.compat.canonical import build_canonical_request
-    from coding.proxy.vendors.base import RequestCapabilities
-    from tests.test_router_executor import (
-        _executor,
-        _make_tier,
-        _mock_vendor,
-    )
+async def test_unsupported_bound_model_skips_only_via_plan_not_gate():
+    """模型门控已移出 _try_gate_tier：gate 恒放行，不认识绑定模型的 tier 由计划产出 None 跳过."""
+    import inspect
+    from unittest.mock import AsyncMock, MagicMock
 
-    vendor = _mock_vendor(name="anthropic")
-    vendor.supports_model.side_effect = lambda m: m.startswith("claude-")
-    tier = _make_tier(vendor)
-    exec_inst = _executor([tier])
-    req = build_canonical_request({"model": "glm-5.3"}, {})
-    session_record, _ = await exec_inst._session_mgr.get_or_create_record(
-        req.session_key, req.trace_id
+    from coding.proxy.vendors.base import VendorResponse
+    from tests.test_router_executor import _executor, _make_tier, _mock_vendor
+
+    # gate 不再接受 bound_model（防止模型门控被悄悄加回、与计划各管一半）
+    assert "bound_model" not in inspect.signature(_executor()._try_gate_tier).parameters
+
+    # 端到端：无归属自定义模型，不认识它的 tier 不收到请求，认识的 tier 接单
+    zhipu = _mock_vendor(name="zhipu")
+    zhipu.supports_model = MagicMock(return_value=False)
+    anthropic = _mock_vendor(name="anthropic")
+    anthropic.supports_model = MagicMock(return_value=True)
+    anthropic.send_message = AsyncMock(
+        return_value=VendorResponse(status_code=200, raw_body=b"{}")
     )
-    reasons: list[str] = []
-    result = await exec_inst._try_gate_tier(
-        tier,
-        is_last=True,
-        request_caps=RequestCapabilities(),
-        canonical_request=req,
-        session_record=session_record,
-        incompatible_reasons=reasons,
-        bound_model="glm-5.3",
+    from coding.proxy.routing.session_policy import SessionPolicyResolver
+
+    resolver = SessionPolicyResolver()
+    resolver.upsert("s", [], model="my-ft")
+    router = MagicMock()
+    router.get_known_models.return_value = [
+        {"label": "FT", "model": "my-ft", "tiers": [], "vendor": "custom"}
+    ]
+    ex = _executor(
+        [_make_tier(zhipu), _make_tier(anthropic)],
+        router=router,
+        session_policy_resolver=resolver,
     )
-    assert result == "skip"
-    assert reasons == ["anthropic:model_not_supported"]
+    resp = await ex.execute_message(
+        {"model": "claude-opus-4-8", "metadata": {"user_id": "s"}}, {}
+    )
+    assert resp.status_code == 200
+    zhipu.send_message.assert_not_called()
+    assert anthropic.send_message.call_args[0][0]["model"] == "my-ft"
 
 
-@pytest.mark.asyncio
-async def test_gate_passes_when_bound_model_supported_or_unset():
-    from coding.proxy.compat.canonical import build_canonical_request
-    from coding.proxy.vendors.base import RequestCapabilities
-    from tests.test_router_executor import (
-        _executor,
-        _make_tier,
-        _mock_vendor,
-    )
+def test_plan_bound_models_head_gates_tail_converts():
+    """链头按 supports_model 门控（认识发原名、不认识跳过）；回退 tier 按档位换算."""
+    from unittest.mock import MagicMock
 
-    vendor = _mock_vendor(name="anthropic")
-    vendor.supports_model.side_effect = lambda m: m.startswith("claude-")
-    tier = _make_tier(vendor)
-    exec_inst = _executor([tier])
-    req = build_canonical_request({"model": "x"}, {})
-    session_record, _ = await exec_inst._session_mgr.get_or_create_record(
-        req.session_key, req.trace_id
-    )
-    for bound in ("claude-opus-4-6", None):
-        result = await exec_inst._try_gate_tier(
-            tier,
-            is_last=True,
-            request_caps=RequestCapabilities(),
-            canonical_request=req,
-            session_record=session_record,
-            incompatible_reasons=[],
-            bound_model=bound,
+    from tests.test_router_executor import _executor, _make_tier, _mock_vendor
+
+    zhipu = _mock_vendor(name="zhipu")
+    zhipu.supports_model = MagicMock(return_value=True)
+    zhipu.map_model_with_reason = MagicMock(
+        side_effect=lambda m: (
+            ("glm-5.4", "exact") if m == "claude-opus-4-8" else ("glm-5.1", "default")
         )
-        assert result == "eligible"
+    )
+    anthropic = _mock_vendor(name="anthropic")
+    anthropic.supports_model = MagicMock(side_effect=lambda m: m.startswith("claude-"))
+    anthropic.map_model_with_reason = MagicMock(side_effect=lambda m: (m, "vendor"))
+    tiers = [_make_tier(zhipu), _make_tier(anthropic)]
+    exec_inst = _executor(tiers)
+
+    plan = exec_inst._plan_bound_models(
+        "glm-5.4", "claude-sonnet-4-6", tiers, ["zhipu"]
+    )
+    assert plan == {"zhipu": "glm-5.4", "anthropic": "claude-opus-4-8"}
+    assert exec_inst._plan_bound_models(None, "claude-sonnet-4-6", tiers) == {}
+
+    # 链头不认识绑定模型 → 跳过（None），不换成别的模型作答
+    zhipu.supports_model = MagicMock(return_value=False)
+    plan = exec_inst._plan_bound_models("glm-5.4", "claude-opus-4-8", tiers, ["zhipu"])
+    assert plan["zhipu"] is None
+
+    # 无链头（无归属自定义条目）：认识的 tier 发原名，其余跳过
+    zhipu.supports_model = MagicMock(return_value=False)
+    anthropic.supports_model = MagicMock(return_value=True)
+    plan = exec_inst._plan_bound_models("my-ft", "claude-opus-4-8", tiers, [])
+    assert plan == {"zhipu": None, "anthropic": "my-ft"}
 
 
-def test_pinned_model_strict_chain_without_tail_append():
-    """绑定模型带锁定 tiers 时严格链：不尾部追加未提及 vendor."""
+def test_pinned_model_head_then_subscription_tail():
+    """绑定模型带归属 tiers 时：归属 vendor 置头，其余按订阅顺序垫尾（可回退）."""
     from unittest.mock import MagicMock
 
     from tests.test_router_executor import _executor, _make_tier, _mock_vendor
@@ -404,11 +418,11 @@ def test_pinned_model_strict_chain_without_tail_append():
         model="glm-5.3",
     )
     effective = exec_inst._resolve_effective_tiers("s", policy=policy)
-    assert [t.name for t in effective] == ["zhipu"]
+    assert [t.name for t in effective] == ["zhipu", "anthropic"]
 
 
 def test_unpinned_model_keeps_reorder_with_tail():
-    """无锁定（custom 条目 tiers 空）时维持既有「置头 + 垫尾」语义."""
+    """custom 条目（tiers 空）按用户点名 vendor「置头 + 垫尾」（链头无目录归属可取）."""
     from unittest.mock import MagicMock
 
     from coding.proxy.config.session_policy import (
@@ -435,7 +449,7 @@ def test_unpinned_model_keeps_reorder_with_tail():
 
 
 def test_pinned_model_honors_explicit_vendor_order():
-    """锁定模型 + 用户显式点名多 vendor：按用户顺序，仍不垫尾."""
+    """绑定模型 + 用户显式点名多 vendor：按用户顺序置头，其余垫尾."""
     from unittest.mock import MagicMock
 
     from coding.proxy.config.session_policy import (
@@ -459,7 +473,7 @@ def test_pinned_model_honors_explicit_vendor_order():
         model="glm-5.3",
     )
     effective = exec_inst._resolve_effective_tiers("s", policy=policy)
-    assert [t.name for t in effective] == ["copilot", "zhipu"]
+    assert [t.name for t in effective] == ["copilot", "zhipu", "anthropic"]
 
 
 # ── 评审修复守护（对抗性 review 确认项） ─────────────────────
@@ -542,14 +556,18 @@ class TestReviewFixes:
         assert vendor.supports_model("glm-5.2") is False
 
 
-def test_empty_pinned_chain_error_message():
-    """锁定链为空的终态错误：流式/非流式同型 NoCompatibleVendorError，文案指向真因."""
+def test_exhausted_bound_chain_error_message():
+    """全链不可用的终态错误：流式/非流式同型 NoCompatibleVendorError，点明绑定模型."""
     from coding.proxy.routing.executor import _no_compatible_message
 
     msg = _no_compatible_message([], "glm-5.3")
     assert "glm-5.3" in msg
-    assert "锁定" in msg
-    assert _no_compatible_message(["x:model_not_supported"], None).startswith(
-        "当前请求包含"
-    )
+    assert "锁定" not in msg
+    # 仅因模型不被认识而跳过：点明绑定模型，不套用「客户端/MCP 能力」文案
+    only_model = _no_compatible_message(["a:model_not_supported"], "glm-5.3")
+    assert "glm-5.3" in only_model and "客户端/MCP" not in only_model
+    assert _no_compatible_message(["x:thinking"], None).startswith("当前请求包含")
+    assert _no_compatible_message(
+        ["a:model_not_supported", "b:thinking"], "glm-5.3"
+    ).startswith("当前请求包含")
     assert _no_compatible_message([], None) == "无可用供应商层级"

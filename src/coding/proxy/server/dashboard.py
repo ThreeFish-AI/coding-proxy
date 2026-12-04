@@ -3141,7 +3141,7 @@ function buildModelSelect(sessionKey, binding, bindableModels) {
   var vendorOnly = binding && !binding.model && binding.vendors && binding.vendors.length
     ? binding.vendors.join(', ') : '';
   var defaultLabel = vendorOnly ? 'Default (vendor: ' + vendorOnly + ')' : 'Default';
-  var html = '<select class="bind-select" data-session-key="' + escapeHtml(sessionKey) + '" title="Session-level model override — applies from the next request; in-flight requests keep the old model">';
+  var html = '<select class="bind-select" data-session-key="' + escapeHtml(sessionKey) + '" title="Session-level model override — applies from the next request; in-flight requests keep the old model. If the bound vendor errors (429/529/quota/breaker), the request falls back to the next vendor in subscription order with a same-tier model.">';
   html += '<option value=""' + (!boundModel ? ' selected' : '') + '>' + escapeHtml(defaultLabel) + '</option>';
   // 按 vendor 分组渲染（内置目录条目带 vendor 字段；custom/无 vendor 条目落 Custom 组）
   var groups = {};

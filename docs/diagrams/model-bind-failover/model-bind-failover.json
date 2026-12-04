@@ -1,0 +1,271 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Model Bind 失败回退：一次绑定请求怎么走",
+    "locale": "zh-CN",
+    "animation": "none",
+    "quality_profile": "showcase",
+    "output": "model-bind-failover.html",
+    "legend": {
+      "entries": {
+        "frontend": {
+          "label": "请求与结果"
+        },
+        "backend": {
+          "label": "executor 步骤"
+        },
+        "security": {
+          "label": "判断"
+        },
+        "cloud": {
+          "label": "上游 vendor"
+        }
+      }
+    }
+  },
+  "lanes": [
+    {
+      "id": "plan",
+      "label": "每个请求开始时算一次"
+    },
+    {
+      "id": "loop",
+      "label": "沿链路逐个 tier 尝试"
+    },
+    {
+      "id": "out",
+      "label": "结果"
+    }
+  ],
+  "phases": [
+    {
+      "id": "p-plan",
+      "label": "排链路 · 求档位",
+      "fromCol": 0,
+      "toCol": 2
+    },
+    {
+      "id": "p-model",
+      "label": "定模型 · 发请求",
+      "fromCol": 3,
+      "toCol": 4,
+      "variant": "emphasis"
+    },
+    {
+      "id": "p-result",
+      "label": "结果 / 回退",
+      "fromCol": 5,
+      "toCol": 5,
+      "variant": "dashed"
+    }
+  ],
+  "groups": [
+    {
+      "id": "g-fallback",
+      "label": "失败就换下一个 tier，回到这里重算",
+      "lane": "loop",
+      "fromCol": 3,
+      "toCol": 5,
+      "variant": "dashed"
+    }
+  ],
+  "mainPath": [
+    "req",
+    "chain",
+    "level",
+    "gate",
+    "bound",
+    "send",
+    "ok"
+  ],
+  "nodes": [
+    {
+      "id": "req",
+      "lane": "plan",
+      "col": 0,
+      "type": "frontend",
+      "label": "绑定会话的请求",
+      "sublabel": "CC 发来 opus / sonnet",
+      "width": 144
+    },
+    {
+      "id": "chain",
+      "lane": "plan",
+      "col": 1,
+      "type": "backend",
+      "label": "排链路",
+      "sublabel": "链头 + 订阅状态顺序",
+      "tag": "不再只留归属 vendor",
+      "width": 144
+    },
+    {
+      "id": "level",
+      "lane": "plan",
+      "col": 2,
+      "type": "backend",
+      "label": "求绑定档位",
+      "sublabel": "反查 model_mapping",
+      "tag": "opus / sonnet / haiku",
+      "width": 144
+    },
+    {
+      "id": "gate",
+      "lane": "loop",
+      "col": 3,
+      "type": "security",
+      "label": "认识绑定模型吗？",
+      "sublabel": "链头不认识则跳过",
+      "width": 144
+    },
+    {
+      "id": "bound",
+      "lane": "loop",
+      "col": 4,
+      "type": "backend",
+      "label": "发绑定模型原名",
+      "sublabel": "如 glm-5.4",
+      "width": 132,
+      "yOffset": -46
+    },
+    {
+      "id": "same",
+      "lane": "loop",
+      "col": 4,
+      "type": "backend",
+      "label": "发同档 Claude 名",
+      "sublabel": "交给对方 vendor 的映射",
+      "tag": "如 claude-opus-4-8",
+      "width": 132,
+      "yOffset": 46
+    },
+    {
+      "id": "send",
+      "lane": "loop",
+      "col": 5,
+      "type": "cloud",
+      "label": "上游 vendor",
+      "sublabel": "429 / 529 / 额度用光算失败",
+      "width": 144
+    },
+    {
+      "id": "ok",
+      "lane": "out",
+      "col": 5,
+      "type": "frontend",
+      "label": "返回结果",
+      "sublabel": "落账记实际模型",
+      "width": 144,
+      "yOffset": -46
+    },
+    {
+      "id": "fail",
+      "lane": "out",
+      "col": 5,
+      "type": "security",
+      "label": "全链不可用",
+      "sublabel": "最后一层错误原样返回",
+      "width": 144,
+      "yOffset": 46
+    }
+  ],
+  "edges": [
+    {
+      "id": "e-req-chain",
+      "from": "req",
+      "to": "chain",
+      "variant": "default"
+    },
+    {
+      "id": "e-chain-level",
+      "from": "chain",
+      "to": "level",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e-level-gate",
+      "from": "level",
+      "to": "gate",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e-gate-bound",
+      "from": "gate",
+      "to": "bound",
+      "label": "认识",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e-gate-same",
+      "from": "gate",
+      "to": "same",
+      "label": "不认识",
+      "variant": "dashed",
+      "role": "branch"
+    },
+    {
+      "id": "e-bound-send",
+      "from": "bound",
+      "to": "send",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e-same-send",
+      "from": "same",
+      "to": "send",
+      "variant": "dashed",
+      "role": "branch"
+    },
+    {
+      "id": "e-send-ok",
+      "from": "send",
+      "to": "ok",
+      "label": "成功",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e-send-fail",
+      "from": "send",
+      "to": "fail",
+      "label": "没有下一个 tier",
+      "variant": "security",
+      "role": "error"
+    },
+    {
+      "id": "e-send-next",
+      "from": "send",
+      "to": "gate",
+      "label": "失败：换下一个 tier",
+      "variant": "security",
+      "role": "return"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "和改前的区别",
+      "items": [
+        "改前：目录模型只留归属 vendor，它故障就没有下一层，429 直接透出，熔断时 400",
+        "改后：归属 vendor 仍排第一，其后按订阅状态顺序接其余 tier，绑定本身不改写"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "同档怎么换算",
+      "items": [
+        "以 opus / sonnet / haiku 规范名为探针，反查各 tier 的 model_mapping，命中显式规则且 target 等于绑定模型才算",
+        "查不到档位时，回退 tier 一律收到客户端原模型，等同 Default",
+        "归属 vendor（链头）不认识绑定模型则跳过；无归属的自定义条目只让认识它的 tier 接单"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "代价与观察",
+      "items": [
+        "熔断或限速中的 tier 进入前就被跳过，不发请求；其余按上图逐个尝试",
+        "GLM 故障时流量落到 Claude 订阅，属预期；回退接单记 INFO「Model Bind fallback」",
+        "归属 vendor 恢复后，下一个请求自动回到它"
+      ]
+    }
+  ]
+}
