@@ -19,6 +19,9 @@
 .cfg-spacer { flex: 1; }
 .cfg-subpills { margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 .cfg-subpills .range-btn { padding: 4px 12px; font-size: 13px; }
+/* 三级子页签（二级页签内的模块导航）：更紧凑、下划线更淡，与二级区分层级 */
+.cfg-subpills-3 { margin-bottom: 12px; padding-bottom: 8px; border-bottom-style: dashed; }
+.cfg-subpills-3 .range-btn { padding: 3px 10px; font-size: 12px; }
 .range-btn.cfg-muted { color: var(--text-tertiary); }
 .range-btn.cfg-has-dot::after, .tab-btn.cfg-dirty::after {
   content: ''; display: inline-block; width: 6px; height: 6px; margin-left: 6px;

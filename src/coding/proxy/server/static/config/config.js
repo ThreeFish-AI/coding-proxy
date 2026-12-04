@@ -319,7 +319,7 @@
   };
   var S = {
     root: null, token: null, view: null, base: {}, work: {}, ops: {}, errors: [], notice: null,
-    pill: 'vendors', vendor: null, client: null, expanded: {}, loaded: false, saving: false, readonly: false,
+    pill: 'vendors', vendor: null, client: null, sec: null, expanded: {}, loaded: false, saving: false, readonly: false,
     specs: [], specMap: {}, schema: { fields: {}, groups: {} },
     retryOnly: null, fatalText: null,
     confirming: false, focus: null, focusTo: null, focusRemap: null, newRow: null, undo: null, live: null,
@@ -562,12 +562,15 @@
   // Clients 页内子页签：每个客户端（+ Antigravity Gateway）独立展示
   function goClient(cat) {
     S.pill = 'clients';
+    S.sec = null;
     S.client = cat;
     syncUrl();
     S.focusTo = function () { return S.root.querySelector('.cfg-subpills .range-btn[data-vendor="' + cat + '"]'); };
     rerender();
   }
   function goPill(name, vendor) {
+    var ctx = name + ':' + (vendor || (name === S.pill ? S.vendor : null));
+    if (ctx !== S.pill + ':' + S.vendor) S.sec = null;  // 切换一级/二级上下文时三级页签回到首个
     S.pill = name;
     if (vendor) S.vendor = vendor;
     syncUrl();
@@ -576,16 +579,50 @@
     S.focusTo = function () { return S.root.querySelector(sel); };
     rerender();
   }
+  // ── 三级子页签（二级页签内的模块导航） ──────────────────────
+  // 一级 pill › 二级（Vendors 的 Tiers/vendor、Clients 的客户端）› 三级（vendor 的 General /
+  // Model Mapping / Circuit Breaker…、Sessions 的 Policies / Bindable Models…、System 的
+  // Server / Logging…）。单模块不出页签；S.sec 为当前三级 id，切换上下文时复位。
+  function prettyName(t) { return t ? t.charAt(0).toUpperCase() + t.slice(1) : t; }
+  function sectionTabs(items, label) {
+    if (items.length < 2) return { el: null, active: items[0] ? items[0].id : null };
+    var ids = items.map(function (i) { return i.id; });
+    if (ids.indexOf(S.sec) < 0) S.sec = ids[0];
+    var el = h('div', { class: 'cfg-subpills cfg-subpills-3', role: 'tablist', 'aria-label': label || 'Sections' }, items.map(function (i) {
+      return h('button', {
+        type: 'button', class: 'range-btn' + (S.sec === i.id ? ' active' : '') + (i.dot ? ' cfg-has-dot' : '') + (i.err ? ' cfg-has-err' : ''),
+        text: i.label, 'data-sec': i.id, 'aria-current': S.sec === i.id ? 'true' : null, title: i.title || null,
+        onclick: function () { goSection(i.id); },
+      });
+    }));
+    return { el: el, active: S.sec };
+  }
+  function goSection(id) {
+    if (S.sec === id) return;
+    S.sec = id;
+    syncUrl();
+    S.focusTo = function () { return S.root.querySelector('.cfg-subpills-3 .range-btn[data-sec="' + id + '"]'); };
+    rerender();
+  }
+  // dirty / error 判定（三级页签圆点）：按配置前缀比对 work 与 base（含 secret ops）
+  function secDirty(prefix) {
+    var b = getIn(S.base, prefix.split('.')), w = getIn(S.work, prefix.split('.'));
+    if (!deepEqual(b, w)) return true;
+    return activeOps(S.ops).some(function (k) { return k === prefix || k.indexOf(prefix + '.') === 0; });
+  }
+  function secErr(prefix) { return errorAt(prefix); }
   // URL 体系（唯一入口，无旧链接兼容层）：
   //   ?tab=config&section=<pill>            一级页签：vendors | pricing | clients | session_policies | failover | system
   //   ?tab=config&section=vendors.<sub>     Vendors 子页签：tiers | native_api | <vendor 名>
   //   ?tab=config&section=clients.<cat>     Clients 子页签：<client category> | antigravity_gateway
+  //   末段再带 .<sec>                      三级子页签：general | model_mapping | policies | server …
   function syncUrl() {
     try {
       var url = new URL(window.location.href);
       var sec = S.pill;
       if (S.pill === 'vendors' && S.vendor) sec = 'vendors.' + S.vendor;
       else if (S.pill === 'clients' && S.client) sec = 'clients.' + S.client;
+      if (S.sec) sec += '.' + S.sec;
       url.searchParams.set('section', sec);
       window.history.replaceState(window.history.state, '', url);
     } catch (e) { /* ignore */ }
@@ -597,6 +634,7 @@
       S.pill = parts[0];
       if (parts[1] && parts[0] === 'vendors') S.vendor = parts[1];
       if (parts[1] && parts[0] === 'clients') S.client = parts[1];
+      S.sec = parts[2] || null;
     } catch (e) { /* ignore */ }
   }
   function banner(kind, text, extra) {
@@ -1052,7 +1090,7 @@
       var v = present[t];
       var cls = 'range-btn' + (S.vendor === t ? ' active' : '') + (!v || v.enabled === false ? ' cfg-muted' : '') +
         (vendorDirty(t) ? ' cfg-has-dot' : '') + (errorAt('vendors.' + t) ? ' cfg-has-err' : '');
-      return h('button', { type: 'button', class: cls, text: t, 'data-vendor': t, 'aria-current': S.vendor === t ? 'true' : null, onclick: function () { goPill('vendors', t); } });
+      return h('button', { type: 'button', class: cls, text: prettyName(t), 'data-vendor': t, 'aria-current': S.vendor === t ? 'true' : null, onclick: function () { goPill('vendors', t); } });
     })).concat([
       h('span', { class: 'cfg-spacer' }),
       h('button', { type: 'button', class: nativeCls, text: 'Native API', 'data-vendor': 'native_api', 'aria-current': S.vendor === 'native_api' ? 'true' : null, onclick: function () { goPill('vendors', 'native_api'); } }),
@@ -1063,7 +1101,7 @@
     var t = S.vendor, vendor = present[t];
     if (!vendor) {
       body.appendChild(group(null, [
-        sectionHead(t, null, [S.readonly ? null : btn('添加', function () { addVendor(t); }, 'cfg-btn-primary cfg-btn-sm')]),
+        sectionHead(prettyName(t), null, [S.readonly ? null : btn('添加', function () { addVendor(t); }, 'cfg-btn-primary cfg-btn-sm')]),
         badge('Not configured', 'muted'),
         h('p', { class: 'cfg-note', text: '该 vendor 未在配置中，不参与路由。添加后以包内默认参数开始，可在此调整。' }),
       ]));
@@ -1083,12 +1121,25 @@
       var rel = sp.path.slice('vendors.*.'.length).split('.');
       return bindObj(container, baseC, rel, 'vendors.' + t + '.' + rel.join('.'), sp.path);
     };
-    // Model Mapping 按 vendor scope 拆分：放在 General 与 Circuit Breaker 之间
+    // 三级页签：General › Model Mapping › Circuit Breaker › 其余分组（Concurrency / Credentials…）
     var cb = groups.indexOf('Circuit Breaker');
     if (cb < 0) cb = groups.indexOf('General') + 1;
     if (cb < 0) cb = 0;
     groups.splice(cb, 0, '__model_mapping__');
+    var secId = function (g) { return g === '__model_mapping__' ? 'model_mapping' : g.toLowerCase().replace(/\s+/g, '_'); };
+    var secLabel = function (g) { return g === '__model_mapping__' ? 'Model Mapping' : g; };
+    var tabs = sectionTabs(groups.map(function (g) {
+      var dot, err;
+      if (g === '__model_mapping__') { dot = mappingDirtyFor(t); err = errorAt('model_mapping'); }
+      else {
+        dot = byName[g].some(function (sp) { return secDirty('vendors.' + t + '.' + sp.path.slice('vendors.*.'.length)); });
+        err = byName[g].some(function (sp) { return secErr('vendors.' + t + '.' + sp.path.slice('vendors.*.'.length)); });
+      }
+      return { id: secId(g), label: secLabel(g), dot: dot, err: err };
+    }), 'Vendor sections');
+    if (tabs.el) body.appendChild(tabs.el);
     groups.forEach(function (g) {
+      if (secId(g) !== tabs.active) return;
       if (g === '__model_mapping__') { body.appendChild(mappingBlock(t)); return; }
       var rows = [], gate = byName[g].filter(function (sp) { return sp.widget === 'optional_group'; })[0];
       var on = !gate || vb(gate).get() !== null && vb(gate).get() !== undefined;
@@ -1097,9 +1148,14 @@
         if (gate && !on && sp.path.indexOf(gate.path + '.') === 0) return;
         rows.push(sp.widget === 'secret' ? field(sp, { path: 'vendors.' + t + '.' + sp.path.split('.').pop(), get: function () { return null; } }) : field(sp, vb(sp)));
       });
-      body.appendChild(group(g, rows));
+      body.appendChild(group(null, rows));
     });
   };
+  // vendor 字段相对路径 → 所属三级页签 id（错误定位用）
+  function vendorSecOfPath(rel) {
+    var full = 'vendors.*.' + rel, sp = S.specs.filter(function (x) { return full === x.path || full.indexOf(x.path + '.') === 0; })[0];
+    return sp ? (sp.group || 'General').toLowerCase().replace(/\s+/g, '_') : null;
+  }
   // 可选分组开启时的初始值：已保存值 → 包内默认 vendor 值 → schema 缺省
   function initialGroup(t, specPath) {
     var rel = specPath.slice('vendors.*.'.length).split('.');
@@ -1126,7 +1182,7 @@
     var scoped = (S.work.model_mapping || []).some(function (r) { return (r.vendors || []).indexOf(t) >= 0; });
     if (t !== 'anthropic' && !scoped) badges.push(badge('No scoped mapping', 'warn', '没有仅作用于该 vendor 的 model_mapping 规则，请求模型名可能被通用规则映射'));
     return h('div', { class: 'cfg-vendor-head' }, [
-      sectionHead(t, null, S.readonly ? [] : [
+      sectionHead(prettyName(t), null, S.readonly ? [] : [
         btn('恢复默认', function () { resetVendor(t); }, 'cfg-btn-sm', { title: '把该 vendor 改回包内默认参数（保存后生效）', 'aria-label': '恢复默认（' + t + '）' }),
         btn('移除', function () { removeVendor(t); }, 'cfg-btn-sm cfg-btn-danger', { title: '从配置中移除该 vendor（同时移出 tiers）', 'aria-label': '移除 ' + t }),
       ]),
@@ -1197,7 +1253,7 @@
           type: 'checkbox', class: 'cfg-check', checked: inChain, disabled: S.readonly || !v, 'aria-label': 'In chain: ' + t,
           onchange: function (e) { setChain(e.target.checked ? chain.concat([t]) : chain.filter(function (x) { return x !== t; })); },
         })),
-        h('td', { class: 'cfg-trunc' }, h('button', { type: 'button', class: 'cfg-link', text: t, onclick: function () { goPill('vendors', t); } })),
+        h('td', { class: 'cfg-trunc' }, h('button', { type: 'button', class: 'cfg-link', text: prettyName(t), onclick: function () { goPill('vendors', t); } })),
         h('td', { class: 'cfg-trunc' }, !v ? badge('Not configured', 'muted') : v.enabled === false ? badge('Disabled', 'warn', '已禁用：运行时跳过该层级') : badge('Enabled', 'ok')),
         cell(rpos >= 0 ? '#' + (rpos + 1) : '–'),
         h('td'),
@@ -1329,7 +1385,12 @@
       if (!byGroup[g]) { byGroup[g] = []; order.push(g); }
       byGroup[g].push(field(sp, bindRoot(sp.path.split('.'))));
     });
-    order.forEach(function (g) { body.appendChild(group(g, byGroup[g])); });
+    // 三级页签：按 provider（Openai / Gemini / Anthropic）
+    var tabs = sectionTabs(order.map(function (g) {
+      return { id: g, label: prettyName(g), dot: secDirty('native_api.' + g), err: secErr('native_api.' + g) };
+    }), 'Native API providers');
+    if (tabs.el) body.appendChild(tabs.el);
+    order.forEach(function (g) { if (g === tabs.active) body.appendChild(group(null, byGroup[g])); });
   };
 
   RENDER.antigravity_gateway = function (body) {
@@ -1344,41 +1405,54 @@
 
   RENDER.session_policies = function (body) {
     var parts = ['session_policies'];
-    body.appendChild(sectionHead('Session Policies', null, [resetBtn('session_policies')]));
-    body.appendChild(listBlock({
-      key: 'policies', parts: parts.concat(['policies']), specPath: 'session_policies.policies', title: 'Policies', ordered: true,
-      cols: [
-        { label: 'Name', w: '--col-name', text: function (r) { return r.name; } },
-        { label: 'Session Keys', w: '--col-list', mono: true, text: function (r) { return (r.match && r.match.session_keys) || []; } },
-        { label: 'Tiers', w: '--col-list', text: function (r) { return r.tiers || []; } },
-        { label: 'Model', w: '--col-model', mono: true, text: function (r) { return r.model || '–'; } },
-      ],
-      fields: function (i) { return itemFields(parts.concat(['policies']), i, ['name', 'match.session_keys', 'match.client_category', 'tiers', 'model']); },
-      blank: function () { return { name: '', match: { session_keys: [] }, tiers: [], model: null }; },
-    }));
-    body.appendChild(listBlock({
-      key: 'bindable', parts: parts.concat(['bindable_models']), specPath: 'session_policies.bindable_models',
-      title: 'Bindable Models', ordered: true,
-      cols: [
-        { label: 'Label', w: '--col-name', text: function (r) { return r.label; } },
-        { label: 'Model', w: '--col-model', mono: true, text: function (r) { return r.model; } },
-        { label: 'Tiers', w: '--col-list', text: function (r) { return r.tiers || []; } },
-        { label: 'Excl', w: '--col-bool', text: function (r) { return r.exclude ? 'Yes' : 'No'; } },
-      ],
-      fields: function (i) { return itemFields(parts.concat(['bindable_models']), i, ['label', 'model', 'tiers', 'exclude']); },
-      blank: function () { return { label: '', model: '', tiers: [], exclude: false }; },
-    }));
-    body.appendChild(listBlock({
-      key: 'bindings', parts: parts.concat(['title_vendor_bindings']), specPath: 'session_policies.title_vendor_bindings',
-      title: 'Title Bindings', ordered: true,
-      cols: [
-        { label: 'Prefix', w: '--col-pattern', mono: true, text: function (r) { return r.prefix; } },
-        { label: 'Vendor', w: '--col-vendor', text: function (r) { return r.vendor; } },
-      ],
-      fields: function (i) { return itemFields(parts.concat(['title_vendor_bindings']), i, ['prefix', 'vendor']); },
-      blank: function () { return { prefix: '', vendor: '' }; },
-    }));
-    body.appendChild(group(null, [field(spec('session_policies.title_exempt_prefixes'), bindRoot(['session_policies', 'title_exempt_prefixes']))]));
+    body.appendChild(sectionHead('Sessions', null, [resetBtn('session_policies')]));
+    // 二级页签：Policies › Bindable Models › Title Bindings › Exempt Prefixes
+    var tabs = sectionTabs([
+      { id: 'policies', label: 'Policies', dot: secDirty('session_policies.policies'), err: secErr('session_policies.policies') },
+      { id: 'bindable', label: 'Bindable Models', dot: secDirty('session_policies.bindable_models'), err: secErr('session_policies.bindable_models'),
+        title: 'Model Bind 下拉的显式定制层；留空 = 不做定制（内置目录与 Pricing 照常生效）' },
+      { id: 'bindings', label: 'Title Bindings', dot: secDirty('session_policies.title_vendor_bindings'), err: secErr('session_policies.title_vendor_bindings') },
+      { id: 'exempt', label: 'Exempt Prefixes', dot: secDirty('session_policies.title_exempt_prefixes'), err: secErr('session_policies.title_exempt_prefixes'),
+        title: '标题豁免前缀：命中的标题不参与 Title Bindings 自动绑定' },
+    ], 'Session policy sections');
+    if (tabs.el) body.appendChild(tabs.el);
+    var blocks = {
+      policies: function () { return listBlock({
+        key: 'policies', parts: parts.concat(['policies']), specPath: 'session_policies.policies', title: 'Policies', ordered: true,
+        cols: [
+          { label: 'Name', w: '--col-name', text: function (r) { return r.name; } },
+          { label: 'Session Keys', w: '--col-list', mono: true, text: function (r) { return (r.match && r.match.session_keys) || []; } },
+          { label: 'Tiers', w: '--col-list', text: function (r) { return r.tiers || []; } },
+          { label: 'Model', w: '--col-model', mono: true, text: function (r) { return r.model || '–'; } },
+        ],
+        fields: function (i) { return itemFields(parts.concat(['policies']), i, ['name', 'match.session_keys', 'match.client_category', 'tiers', 'model']); },
+        blank: function () { return { name: '', match: { session_keys: [] }, tiers: [], model: null }; },
+      }); },
+      bindable: function () { return listBlock({
+        key: 'bindable', parts: parts.concat(['bindable_models']), specPath: 'session_policies.bindable_models',
+        title: 'Bindable Models', ordered: true,
+        cols: [
+          { label: 'Label', w: '--col-name', text: function (r) { return r.label; } },
+          { label: 'Model', w: '--col-model', mono: true, text: function (r) { return r.model; } },
+          { label: 'Tiers', w: '--col-list', text: function (r) { return r.tiers || []; } },
+          { label: 'Excl', w: '--col-bool', text: function (r) { return r.exclude ? 'Yes' : 'No'; } },
+        ],
+        fields: function (i) { return itemFields(parts.concat(['bindable_models']), i, ['label', 'model', 'tiers', 'exclude']); },
+        blank: function () { return { label: '', model: '', tiers: [], exclude: false }; },
+      }); },
+      bindings: function () { return listBlock({
+        key: 'bindings', parts: parts.concat(['title_vendor_bindings']), specPath: 'session_policies.title_vendor_bindings',
+        title: 'Title Bindings', ordered: true,
+        cols: [
+          { label: 'Prefix', w: '--col-pattern', mono: true, text: function (r) { return r.prefix; } },
+          { label: 'Vendor', w: '--col-vendor', text: function (r) { return r.vendor; } },
+        ],
+        fields: function (i) { return itemFields(parts.concat(['title_vendor_bindings']), i, ['prefix', 'vendor']); },
+        blank: function () { return { prefix: '', vendor: '' }; },
+      }); },
+      exempt: function () { return group(null, [field(spec('session_policies.title_exempt_prefixes'), bindRoot(['session_policies', 'title_exempt_prefixes']))]); },
+    };
+    body.appendChild(blocks[tabs.active]());
   };
 
   // ── Clients 接入注册表 ────────────────────────────────────
@@ -1473,10 +1547,11 @@
     var v = S.view;
     body.appendChild(sectionHead('System', null, []));
     body.appendChild(h('p', { class: 'cfg-note', text: 'Bootstrap 字段只读：修改请运行 coding-proxy config set <path> <value>，重启后生效。Google Secret 例外：可在此更改，仅用于 CLI 登录流程（auth login、start 自动登录），不影响运行中的代理。' }));
-    var groups = [], byGroup = {};
+    var groups = [], byGroup = {}, groupPaths = {};
     S.specs.forEach(function (sp) {
       var section = sp.path.split('.')[0];
       if (['server', 'logging', 'database', 'auth'].indexOf(section) < 0) return;
+      (groupPaths[sp.group || section] = groupPaths[sp.group || section] || []).push(sp.path);
       var g = sp.group || section;
       if (!byGroup[g]) { byGroup[g] = []; groups.push(g); }
       if (sp.widget === 'secret') { byGroup[g].push(field(sp, { path: sp.path, get: function () { return null; } })); return; }
@@ -1485,20 +1560,29 @@
       byGroup[g].push(formRow(sp, sp.path, function (id) { return h('span', { id: id, class: 'cfg-ro cfg-trunc', text: fmtVal(value) }); },
         [badge(src.toUpperCase(), src === 'default' ? 'muted' : 'info', '值来源：' + src)]));
     });
-    groups.forEach(function (g) { body.appendChild(group(g, byGroup[g])); });
+    var groupsErr = function (g) { return (groupPaths[g] || []).some(errorAt); };
+    // 二级页签：Server › Logging › Database › Auth › Migration
+    var tabs = sectionTabs(groups.concat('Migration').map(function (g) {
+      var err = g === 'Migration' ? (v.errors || []).length > 0 : groupsErr(g);
+      return { id: g.toLowerCase(), label: g, err: err, title: g === 'Migration' ? '配置来源模式、生效方式、覆盖项与启动提示' : null };
+    }), 'System sections');
+    if (tabs.el) body.appendChild(tabs.el);
+    var migration = null;
     var info = function (label, desc, kids) {
       return formRow({ label: label, description: desc }, null, function () { return h('div', { class: 'cfg-ro-list' }, kids); });
     };
     var list = function (items, empty) {
       return items.length ? items.map(function (t) { return h('div', { class: 'cfg-trunc', text: t }); }) : [h('span', { class: 'cfg-note', text: empty })];
     };
-    body.appendChild(group('Migration', [
+    migration = group('Migration', [
       info('Mode', '配置来源模式', [badge(v.mode, v.mode === 'store' ? 'ok' : v.mode === 'defaults' ? 'info' : 'err'), ' ', MODE_TEXT[v.mode] || '']),
       info('Apply', '保存后的生效方式', [v.apply_supported ? '保存即在线生效（generation swap）' : '保存后需重启生效']),
       info('Overridden', '已在 config.db 中覆盖默认值的 section', list(v.overridden || [], '无（全部为包内默认值）')),
       info('Notices', '启动与迁移提示（如旧 YAML 的处理建议）', list(v.notices || [], '无')),
       info('Errors', '启动或加载时的配置错误', list((v.errors || []).map(function (e) { return (locToPath(e.loc) || '<root>') + '：' + e.msg; }), '无')),
-    ]));
+    ]);
+    var current = tabs.active.charAt(0).toUpperCase() + tabs.active.slice(1);
+    body.appendChild(current === 'Migration' ? migration : group(null, byGroup[current] || []));
   };
 
   // ── Dirty / 错误 / 保存 ───────────────────────────────────
@@ -1528,8 +1612,11 @@
       b.classList.toggle('cfg-has-dot', !!pills[b.getAttribute('data-pill')]);
       b.classList.toggle('cfg-has-err', !!errs[b.getAttribute('data-pill')]);
     });
-    Array.prototype.forEach.call(S.root.querySelectorAll('.cfg-subpills .range-btn'), function (b) {
-      b.classList.toggle('cfg-has-dot', vendorDirty(b.getAttribute('data-vendor')));
+    // 二级页签圆点：仅 Vendors 页的 vendor 子页签按 vendorDirty 判定（三级页签的圆点随渲染计算）
+    Array.prototype.forEach.call(S.root.querySelectorAll('.cfg-body[data-path="vendors"] .cfg-subpills .range-btn[data-vendor]'), function (b) {
+      var v = b.getAttribute('data-vendor');
+      if (v === TIERS_SUB) return;
+      b.classList.toggle('cfg-has-dot', vendorDirty(v));
     });
     var bar = S.root.querySelector('.cfg-savebar');
     if (bar) fillSaveBar(bar);
@@ -1538,6 +1625,7 @@
     if (s === 'antigravity_gateway') return 'Clients › Antigravity Gateway';
     if (s === 'native_api') return 'Vendors › Native API';
     if (s === 'tiers') return 'Vendors › Tiers';
+    if (s === 'session_policies') return 'Sessions';
     if (s === 'model_mapping') return 'Vendors › Model Mapping';
     for (var i = 0; i < PILLS.length; i++) if (PILLS[i][0] === s) return PILLS[i][1];
     return s;
@@ -1636,10 +1724,21 @@
     changed();
     rerender();
   }
+  // 错误路径 → 所属三级页签（定位到出错模块）；无对应页签返回 null 走默认首个
+  function secForPath(path) {
+    var p = String(path || '').split('.');
+    if (p[0] === 'model_mapping') return 'model_mapping';
+    if (p[0] === 'session_policies') return { policies: 'policies', bindable_models: 'bindable', title_vendor_bindings: 'bindings', title_exempt_prefixes: 'exempt' }[p[1]] || null;
+    if (p[0] === 'native_api' && p[1]) return p[1];
+    if (['server', 'logging', 'database', 'auth'].indexOf(p[0]) >= 0) return p[0];
+    if (p[0] === 'vendors' && p[1]) { S.vendor = p[1]; return vendorSecOfPath(p.slice(2).join('.')); }
+    return null;
+  }
   function focusError(path) {
     S.pill = pillOf(path);
     var parts = path.split('.');
     if (parts[0] === 'vendors' && parts[1]) S.vendor = parts[1];
+    S.sec = secForPath(path);
     if (/^\d+$/.test(parts[1])) S.expanded[parts[0]] = Number(parts[1]);
     if (parts[0] === 'session_policies' && /^\d+$/.test(parts[2])) S.expanded[parts[1] === 'policies' ? 'policies' : 'bindings'] = Number(parts[2]);
     rerender();

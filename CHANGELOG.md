@@ -2,6 +2,15 @@
 
 本文件基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 规范维护，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.6.15](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.15) - 2026-12-04
+
+> 本版主轴：Config 页页签层级规范化——各一级/二级页签下的子模块统一以二级/三级子页签导航（Vendors › Zhipu › General / Model Mapping / Circuit Breaker…，Sessions › Policies / Bindable Models…，System › Server / Logging…），vendor 名首字母大写；PI 跳过凭证依赖层的日志去重；Sessions 表格彻底消除横向滚动。
+
+- refactor(dashboard): **Config 页子模块改为二级/三级子页签**：新增通用三级页签机制（`sectionTabs` / `goSection`，单模块不出页签，切换上下文复位），`S.sec` 状态 + URL 末段 `section=<pill>[.<sub>].<sec>`（如 `vendors.zhipu.model_mapping`、`session_policies.bindable`、`system.auth`）；① Vendors › vendor：**General › Model Mapping › Circuit Breaker › 其余分组**（Concurrency / Credentials…）各为三级页签，只渲染当前模块，页签带 dirty/error 圆点；② Vendors › Native API：按 provider（Openai / Gemini / Anthropic）分三级页签；③ Sessions：**Policies › Bindable Models › Title Bindings › Exempt Prefixes** 二级页签；④ System：**Server › Logging › Database › Auth › Migration** 二级页签（Migration 独立成页）；错误定位（`focusError`）按路径自动切到所属页签；Models / Failover / Clients 子页签内为单模块，不出页签；
+- style(dashboard): **vendor 页签名首字母大写**：Zhipu / Anthropic / Copilot / Kimi / Minimax / Doubao / Xiaomi / Alibaba / Openai / Gemini / Anthropic（`data-vendor` 仍为原始名，仅展示层 `prettyName`）；
+- fix(routing): **PI 跳过凭证依赖层的日志去重**：`client_category=pi: skip credential-dependent tiers ['anthropic']` 此前每个请求都打一条 INFO，现同一（client_category, 被跳过 tier 集合）仅首次 INFO、之后降为 DEBUG（「全部层都依赖凭证」的 WARNING 同理）；
+- fix(dashboard): **Sessions 表格彻底消除横向滚动**：实测 1321px 视口下溢出 5px，根因是 Success 单元格 `overflow: visible`、「100%」+ 56px 进度条不可压缩（需 ~124px）而列只分到 98px，进度条探出列外触发滚动条；`--s-success` 88 → 124px、`--s-title` 110 → 96px（合计 1092px）；
+
 ## [v0.6.14](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.14) - 2026-12-04
 
 > 本版主轴：Config 页信息架构重组（Tiers / Model Mapping 并入 Vendors 子页签、一级页签重排为 Vendors › Models › Clients › Sessions › Failover › System、Clients 按客户端分子页签）；Model Bind 下拉按模型版本新旧排序、`bindable_models` 不再「空清单即禁用」；Dashboard 顶栏与 Sessions 表格适配小屏。
