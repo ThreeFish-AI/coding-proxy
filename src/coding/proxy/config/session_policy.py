@@ -15,9 +15,8 @@ class SessionPolicyMatch(BaseModel):
     client_category: str | None = Field(
         default=None,
         description=(
-            "按客户端类别匹配（'cc' 或 'api'）。"
-            "⚠️ 预留字段，当前路由执行链路未传入 client_category，"
-            "配置此条件不会生效。后续版本将支持。"
+            "按客户端类别匹配（'cc' = Claude Code，'pi' = PI，'api' = 原生透传...）。"
+            "由 User-Agent 自动识别；命中后该策略的 tiers/model 对该类客户端的全部会话生效。"
         ),
     )
 

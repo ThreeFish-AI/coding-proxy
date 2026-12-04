@@ -290,6 +290,8 @@ _NODE_HARNESS = textwrap.dedent(
     assert.strictEqual(h.locToPath([]), '');
     assert.deepStrictEqual(h.pathCandidates('pricing.3.model'), ['pricing.3.model', 'pricing.3', 'pricing']);
     assert.strictEqual(h.pillOf('vendors.zhipu.api_key'), 'vendors');
+    assert.strictEqual(h.pillOf('native_api.enabled'), 'vendors');  // Native API 归属 Vendors 子项
+    assert.strictEqual(h.pillOf('antigravity_gateway.enabled'), 'clients');
     assert.strictEqual(h.pillOf('server.port'), 'system');
 
     // dirty / 字段计数 / 载荷
@@ -651,6 +653,18 @@ _DOM_HARNESS = textwrap.dedent(
       }
       assert.strictEqual(root.querySelectorAll('[role="tablist"]').length, 0);
 
+      // 6) Native API 是 Vendors 的子项：无顶层 pill，vendors 视图尾部有 Native API 子 pill，
+      //    点击渲染 native_api 字段；顶层 pill 的 dirty/error 点经 pillOf 归到 Vendors
+      assert.strictEqual(root.querySelector('.cfg-pills .range-btn[data-pill="native_api"]'), null, 'no top-level Native API pill');
+      pill('vendors');
+      const nativeSub = root.querySelector('.cfg-subpills .range-btn[data-vendor="native_api"]');
+      assert.ok(nativeSub, 'vendors subpills contain Native API entry');
+      nativeSub.click();
+      assert.ok(root.querySelector('.cfg-section-title span')?.textContent === 'Native API',
+        'clicking Native API subpill renders native_api fields');
+      assert.strictEqual(pillOfCount(), 1, 'aria-current stays unique with native_api subpill');
+      function pillOfCount() { return root.querySelectorAll('.cfg-subpills [aria-current="true"]').length; }
+
       // 4) label[for] 只指向可标注控件；只读值行用 aria-labelledby 命名
       const LABELABLE = ['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON', 'OUTPUT'];
       for (const name of ['failover', 'system']) {
@@ -737,6 +751,7 @@ _DOM_HARNESS = textwrap.dedent(
       view.secrets = { 'vendors.zhipu.api_key': { kind: 'env', env_var: 'ZHIPU_API_KEY', resolved: false, hint: '', default_env: 'ZHIPU_API_KEY' } };
       await CT.refresh(true);
       pill('vendors');
+      root.querySelector('.cfg-subpills .range-btn[data-vendor="zhipu"]').click();  // 子 pill 粘滞：先前停在 Native API
       const menu = root.querySelector('select.cfg-secret-menu');
       menu.value = 'set'; menu.dispatch('change');
       const inp = root.querySelector('.cfg-secret-input');
@@ -904,7 +919,7 @@ _DOM_HARNESS = textwrap.dedent(
       view.defaults.vendors = [{ vendor: 'zhipu', enabled: true }, { vendor: 'kimi', enabled: true }];
       await CT.refresh(true);
       pill('vendors');
-      const pills = () => root.querySelectorAll('.cfg-subpills .range-btn[data-vendor]').map(x => x.getAttribute('data-vendor'));
+      const pills = () => root.querySelectorAll('.cfg-subpills .range-btn[data-vendor]').map(x => x.getAttribute('data-vendor')).filter(x => x !== 'native_api');  // Native API 是 Vendors 的固定子项，不计入 vendor 清单
       const removeVendorBtn = () => root.querySelector('.cfg-vendor-head .cfg-btn-danger');
       removeVendorBtn().click(); // window.confirm 桩恒为 true
       assert.deepStrictEqual(pills(), ['kimi', 'zhipu']);
@@ -937,8 +952,9 @@ def test_session_policies_section_renders_model_fields():
         "itemFields(parts.concat(['bindable_models']), i, "
         "['label', 'model', 'tiers', 'exclude'])" in src
     )
-    # policies 条目编辑器含 model 覆盖字段
+    # policies 条目编辑器含 model 覆盖字段与 client_category 匹配条件
     assert (
         "itemFields(parts.concat(['policies']), i, "
-        "['name', 'match.session_keys', 'tiers', 'model'])" in src
+        "['name', 'match.session_keys', 'match.client_category', 'tiers', 'model'])"
+        in src
     )

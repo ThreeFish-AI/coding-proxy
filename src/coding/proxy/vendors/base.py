@@ -80,6 +80,17 @@ class BaseVendor(ABC):
     def get_name(self) -> str:
         """返回供应商名称（用于日志）."""
 
+    @property
+    def requires_client_credentials(self) -> bool:
+        """是否依赖客户端自带凭证（如 Claude Code OAuth 登录态）.
+
+        默认 False：供应商自带 API key / 自管 token，可承接任意客户端。
+        透明代理型供应商（如 Anthropic 转发客户端请求头里的 OAuth token）
+        应覆写为 True —— 未登录该客户端类别（如 PI）的流量不应路由到此层，
+        否则必然失败并污染熔断/限速状态。
+        """
+        return False
+
     def map_model(self, model: str) -> str:
         """将请求模型名映射为供应商实际使用的模型名.
 
