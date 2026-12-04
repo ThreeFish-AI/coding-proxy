@@ -161,7 +161,7 @@ def test_dashboard_xss_sinks_fixed(client: TestClient):
 
 
 def _width_tokens(html: str) -> dict[str, int]:
-    return {k: int(v) for k, v in re.findall(r"--col-([a-z]+): (\d+)px;", html)}
+    return {k: int(v) for k, v in re.findall(r"--(?:col|s)-([a-z]+): (\d+)px;", html)}
 
 
 def test_sessions_table_uses_fixed_width_tokens(client: TestClient):
@@ -169,26 +169,28 @@ def test_sessions_table_uses_fixed_width_tokens(client: TestClient):
     colgroup = html[html.index('<table class="session-table">') :]
     colgroup = colgroup[: colgroup.index("</colgroup>")]
     assert "%" not in colgroup
-    assert colgroup.count("width:var(--col-") == 11
-    # 合计 = main 内容区 1328px（1440 - 2×32 padding - 2×24 card padding）
+    assert colgroup.count("width:var(--s-") == 11
+    # 合计 1070px：Model Bind / Client 前移后收窄各列，小屏浏览器可完整显示 11 列
     tokens = _width_tokens(html)
-    cols = re.findall(r"width:var\(--col-([a-z]+)\)", colgroup)
-    assert sum(tokens[c] for c in cols) == 1328
+    cols = re.findall(r"width:var\(--s-([a-z]+)\)", colgroup)
+    assert sum(tokens[c] for c in cols) == 1070
 
 
 # 大写 + letter-spacing 表头的浏览器实测宽（含左右 padding，1286px 视口，Chrome）；
 # token 不得小于表头宽，否则表头本身即被截断
 _HEADER_MIN_PX = {
-    # Sessions（padding 12px×2，letter-spacing .5px）
+    # Sessions（s- 前缀，padding 12px×2，letter-spacing .5px）
     "session": 98,
     "title": 61,
     "time": 109,
-    "count": 94,
+    "req": 94,
+    "tok": 76,
     "models": 79,
     "vendors": 87,
-    "latency": 114,
-    "success": 86,
+    "latency": 87,
+    "bind": 104,
     "client": 71,
+    "success": 86,
     # Config（padding 10px×2，letter-spacing .4px）
     "order": 81,
     "bool": 79,
@@ -218,7 +220,7 @@ def test_same_header_same_width_token(client: TestClient):
     table = html[html.index('<table class="session-table">') :]
     table = table[: table.index("</thead>")]
     heads = re.findall(r"<th>([^<]+)</th>", table)
-    tokens = re.findall(r"width:var\(--col-([a-z]+)\)", table)
+    tokens = re.findall(r"width:var\(--(?:col|s)-([a-z]+)\)", table)
     assert len(heads) == len(tokens) == 11
     by_label: dict[str, set[str]] = {}
     for label, token in zip(heads, tokens, strict=True):
@@ -608,6 +610,7 @@ _DOM_HARNESS = textwrap.dedent(
       };
     }
     const pill = name => root.querySelector('.cfg-pills .range-btn[data-pill="' + name + '"]').click();
+    const sub = vendor => root.querySelector('.cfg-subpills .range-btn[data-vendor="' + vendor + '"]').click();  // Vendors 子页签（含 tiers）
     const banners = () => root.querySelectorAll('.cfg-banner-text').map(b => b.textContent);
     const rows = () => root.querySelectorAll('.cfg-list-row');
     const actionBtn = (row, label) => row.querySelectorAll('.cfg-cell-actions .cfg-btn').find(b => b.textContent === label);
@@ -814,8 +817,16 @@ _DOM_HARNESS = textwrap.dedent(
         { pattern: 'B', target: 'b', is_regex: false, vendors: [] },
         { pattern: 'C', target: 'c', is_regex: false, vendors: [] },
       ];
+      view.values.vendors = [{ vendor: 'zhipu', enabled: true }];
+      view.defaults.vendors = [{ vendor: 'zhipu', enabled: true }];
+      view.registry.fields = registry.concat([{ path: 'tiers', label: 'Tiers', widget: 'list', description: '链路', enum: ['zhipu'] }]);
       await CT.refresh(true);
-      pill('model_mapping');
+      // Model Mapping 已拆到各 vendor 子页签（全局规则在每个 vendor 页都可见）；三条规则 scope 均为 All
+      pill('vendors'); sub('tiers');
+      assert.strictEqual(root.querySelectorAll('.cfg-subpills .range-btn[data-vendor]')[0].getAttribute('data-vendor'), 'tiers', 'Tiers is the first Vendors sub-pill');
+      assert.ok(Array.from(root.querySelectorAll('.cfg-body .cfg-section-title span')).some(x => x.textContent === 'Tiers'), 'default Vendors sub-pill renders Tiers');
+      sub('zhipu');
+      assert.ok(root.querySelector('.cfg-list .cfg-section-head .cfg-section-title span') && Array.from(root.querySelectorAll('.cfg-section-title span')).some(x => x.textContent === 'Model Mapping'), 'Model Mapping block lives in the vendor sub-pill');
       rows()[1].click(); // 展开 B（index 1）
       assert.ok(root.querySelector('.cfg-detail-row .cfg-row[data-path="model_mapping.1.pattern"]'));
       rows()[0].querySelector('.cfg-btn-icon[aria-label="下移"]').focus();
@@ -919,7 +930,7 @@ _DOM_HARNESS = textwrap.dedent(
       view.defaults.vendors = [{ vendor: 'zhipu', enabled: true }, { vendor: 'kimi', enabled: true }];
       await CT.refresh(true);
       pill('vendors');
-      const pills = () => root.querySelectorAll('.cfg-subpills .range-btn[data-vendor]').map(x => x.getAttribute('data-vendor')).filter(x => x !== 'native_api');  // Native API 是 Vendors 的固定子项，不计入 vendor 清单
+      const pills = () => root.querySelectorAll('.cfg-subpills .range-btn[data-vendor]').map(x => x.getAttribute('data-vendor')).filter(x => x !== 'native_api' && x !== 'tiers');  // Native API / Tiers 是 Vendors 的固定子项，不计入 vendor 清单
       const removeVendorBtn = () => root.querySelector('.cfg-vendor-head .cfg-btn-danger');
       removeVendorBtn().click(); // window.confirm 桩恒为 true
       assert.deepStrictEqual(pills(), ['kimi', 'zhipu']);
