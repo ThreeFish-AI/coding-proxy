@@ -32,6 +32,7 @@ from .error_classifier import (
     is_semantic_rejection,
     is_structural_validation_error,
 )
+from .model_level import infer_bound_level, plan_tier_model
 from .rate_limit import (
     compute_effective_retry_seconds,
     compute_rate_limit_deadline,
@@ -63,16 +64,19 @@ logger = logging.getLogger(__name__)
 def _no_compatible_message(reasons: list[str], bound_model: str | None) -> str:
     """无兼容供应商终态的报错文案（流式 / 非流式同型）.
 
-    reasons 非空 → 能力/模型门控拒绝（历史文案）；为空 → 锁定链为空
-    （绑定模型的 vendor 不在激活链）或全部 tier 健康跳过，文案指向真实病因。
+    含能力类拒绝原因 → 历史文案；仅有 ``model_not_supported``（没有 vendor 认识
+    绑定模型）或为空（全部 tier 被熔断 / 限速 / 配额跳过）→ 点明绑定模型，
+    便于排障，不套用「客户端/MCP 能力」文案。
     """
-    if reasons:
+    capability_reasons = [r for r in reasons if not r.endswith(":model_not_supported")]
+    if capability_reasons:
         return "当前请求包含仅客户端/MCP 可安全承接的能力，未找到兼容供应商"
     if bound_model:
-        return (
-            f"绑定模型 {bound_model} 的锁定 vendor 链无可用层级"
-            "（锁定 vendor 不在激活链路或暂时不可用）"
-        )
+        if reasons:
+            return f"没有可用 vendor 认识绑定模型 {bound_model}（未配置映射或归属 vendor 未启用）"
+        return f"绑定模型 {bound_model} 及其回退链路均无可用 vendor（熔断、限速或配额）"
+    if reasons:
+        return "当前请求包含仅客户端/MCP 可安全承接的能力，未找到兼容供应商"
     return "无可用供应商层级"
 
 
@@ -989,12 +993,12 @@ class _RouteExecutor:
     # ── 公开执行入口 ──────────────────────────────────────
 
     def _pinned_tier_names(self, model: str | None) -> list[str] | None:
-        """返回绑定模型的锁定 tier 名单（合成目录中该条目 tiers 非空时）.
+        """返回绑定模型的归属 tier 名单（合成目录中该条目 tiers 非空时）.
 
-        vendor.model 锁定语义：内置目录条目（及 config 覆盖 tiers 的条目）
-        声明了原生归属 vendor 时，绑定即钉死到该 vendor 链，不做跨系列
-        静默降级；tiers 为空（纯自定义透传条目）返回 None = 沿用链路顺序
-        （仍受 _try_gate_tier 的模型门控保护）。
+        内置目录条目（及 config 覆盖 tiers 的条目）声明了原生归属 vendor，
+        绑定后该 vendor 置于链头优先承接；tiers 为空（纯自定义透传条目）返回
+        None = 链头沿用全局顺序。链头之后始终接订阅状态顺序的其余 tier，
+        归属 vendor 故障时由后者按档位回退（见 :mod:`.model_level`）。
         """
         if not model or not self._router:
             return None
@@ -1004,44 +1008,33 @@ class _RouteExecutor:
                 return tiers or None
         return None
 
+    def _head_tier_names(self, policy: SessionPolicy | None) -> list[str]:
+        """绑定的承接 vendor 名单：策略点名的 vendor，否则取绑定模型的目录归属."""
+        if not policy:
+            return []
+        return list(policy.tiers or (self._pinned_tier_names(policy.model) or []))
+
     def _resolve_effective_tiers(
         self, session_key: str, policy: SessionPolicy | None = None
     ) -> list[VendorTier]:
         """根据 Session Policy 解析生效的 tier 顺序.
 
-        策略指定的 vendor 按其顺序排列在头部，未提及的保持在末尾。
-        无策略时返回全局默认顺序。policy 可由调用方预先 resolve 传入，
-        与会话级模型覆盖共用同一次解析（避免双重 resolve 的竞态窗口）。
-        绑定模型带锁定 tiers（pinned）时为严格链：恰为 policy.tiers 的
-        有效子序列，不再尾部追加未提及 vendor。
+        链头 = 策略指定的 vendor（按其顺序）；绑定了模型而未显式点名 vendor 时，
+        取该模型的目录归属 vendor。链头之后接其余 tier，保持订阅状态（全局）
+        顺序，因此绑定 vendor 故障时回退行为与 Default 一致。无策略时返回
+        全局默认顺序。policy 可由调用方预先 resolve 传入，与会话级模型覆盖
+        共用同一次解析（避免双重 resolve 的竞态窗口）。
         """
         if policy is None:
             policy = self._policy_resolver.resolve(session_key)
-        pinned = (
-            self._pinned_tier_names(policy.model) if policy and policy.model else None
-        )
-        name_to_tier = {t.name: t for t in self._tiers}
-        if pinned is not None:
-            # 严格链：绑定模型锁定归属 vendor 时不尾部追加未提及 vendor；
-            # policy.tiers（用户显式点名）优先于目录默认锁定值
-            names = policy.tiers or pinned
-            ordered = [
-                name_to_tier[n] for n in dict.fromkeys(names) if n in name_to_tier
-            ]
-            if not ordered:
-                logger.warning(
-                    "Pinned model %s has no eligible tier (locked vendors %s "
-                    "not in active chain) — request will fail explicitly",
-                    policy.model,
-                    names,
-                )
-            return ordered
-        if not policy or not policy.tiers:
+        head_names = self._head_tier_names(policy)
+        if not head_names:
             return self._tiers
 
+        name_to_tier = {t.name: t for t in self._tiers}
         ordered: list[VendorTier] = []
         seen: set[str] = set()
-        for name in policy.tiers:
+        for name in head_names:
             tier = name_to_tier.get(name)
             if tier and name not in seen:
                 ordered.append(tier)
@@ -1052,6 +1045,64 @@ class _RouteExecutor:
                 seen.add(tier.name)
         return ordered
 
+    def _plan_bound_models(
+        self,
+        bound_model: str | None,
+        client_model: str,
+        effective_tiers: list[VendorTier],
+        head_names: list[str] | None = None,
+    ) -> dict[str, str | None]:
+        """逐 tier 计算绑定会话的实际请求模型（tier 名 → 模型，None = 跳过该 tier）.
+
+        无绑定返回空 dict（各 tier 沿用请求体原模型）。``head_names`` 为绑定的
+        链头（用户点名或目录归属）。链头里认识绑定模型的 tier 发原名、不认识的
+        跳过；链头之后的回退 tier 在存在能承接的链头时按绑定档位换算为 Claude
+        名（档位由各 tier 的 model_mapping 反查，见
+        :func:`.model_level.infer_bound_level`），档位未知则发客户端原模型；
+        没有能承接的链头（无归属的自定义条目等）时，只让认识该模型的 tier 接单。
+        """
+        if not bound_model:
+            return {}
+        heads = set(head_names or ())
+        supports = {
+            t.name: t.vendor.supports_model(bound_model) for t in effective_tiers
+        }
+        has_capable_head = any(
+            supports[t.name] for t in effective_tiers if t.name in heads
+        )
+        level = (
+            infer_bound_level(
+                bound_model,
+                [t.vendor.map_model_with_reason for t in effective_tiers],
+                client_model=client_model,
+            )
+            if has_capable_head
+            else None
+        )
+        return {
+            t.name: plan_tier_model(
+                bound_model=bound_model,
+                level=level,
+                client_model=client_model,
+                supports_bound=supports[t.name],
+                is_head=t.name in heads,
+                has_capable_head=has_capable_head,
+            )
+            for t in effective_tiers
+        }
+
+    @staticmethod
+    def _skip_unsupported_bound_model(
+        tier: VendorTier, bound_model: str, incompatible_reasons: list[str]
+    ) -> None:
+        """该 tier 不认识绑定模型：跳过并记因（沿用旧模型门控，防静默换模型作答）."""
+        incompatible_reasons.append(f"{tier.name}:model_not_supported")
+        logger.info(
+            "Tier %s skipped: bound model %s not supported by vendor",
+            tier.name,
+            bound_model,
+        )
+
     _MODEL_FALLBACK_REASONS = frozenset({"default"})
 
     @classmethod
@@ -1060,35 +1111,73 @@ class _RouteExecutor:
         bound_model: str | None,
         tier: VendorTier,
         model_served: str,
+        requested_model: str | None = None,
     ) -> None:
         """会话模型覆盖生效但实际 served 模型偏离预期时告警.
 
-        两类触发：served 既非绑定名也非接单 vendor 映射预期（failover 接单 /
-        上游换名），或绑定名命中映射 default 回退被改写（缺显式规则）。
+        ``requested_model`` 为实际发给该 tier 的请求模型：回退 tier 收到的是
+        档位换算后的 Claude 名而非绑定名，预期以它为准；省略时等同绑定名。
+        两类触发：served 既非请求名也非接单 vendor 映射预期（上游换名；仅限映射
+        可预测的 vendor），或请求名命中映射 default 回退被改写（缺显式规则）。
         配置内等价映射（如 claude 档位名 → glm 档位名）属预期行为，不告警。
         """
         if not bound_model:
             return
-        expected, reason = tier.vendor.map_model_with_reason(bound_model)
-        if model_served not in (bound_model, expected):
+        requested = requested_model or bound_model
+        expected, reason = tier.vendor.map_model_with_reason(requested)
+        # reason == "vendor"：该 vendor 自有解析语义（如 Copilot 经目录匹配、Anthropic
+        # 透传后回带快照名），静态预期只是恒等猜测，不能据此判定上游换名
+        if reason != "vendor" and model_served not in (requested, expected):
             logger.warning(
-                "Session model drift: bound=%s but tier %s served %s "
-                "(its model mapping expected %s — failover takeover or "
-                "unexpected upstream substitution)",
+                "Session model drift: bound=%s requested=%s but tier %s served %s "
+                "(its model mapping expected %s — unexpected upstream substitution)",
                 bound_model,
+                requested,
                 tier.name,
                 model_served,
                 expected,
             )
-        elif reason in cls._MODEL_FALLBACK_REASONS and model_served != bound_model:
+        elif reason in cls._MODEL_FALLBACK_REASONS and model_served != requested:
             logger.warning(
-                "Session model drift: bound=%s hit model_mapping default fallback "
-                "on tier %s and was rewritten to %s — add an identity mapping "
-                "rule (pattern=target) for this model",
+                "Session model drift: bound=%s requested=%s hit model_mapping "
+                "default fallback on tier %s and was rewritten to %s — add an "
+                "identity mapping rule (pattern=target) for this model",
                 bound_model,
+                requested,
                 tier.name,
                 model_served,
             )
+
+    @staticmethod
+    def _skipped_head(
+        tier: VendorTier, head_names: list[str], failed_tier_name: str | None
+    ) -> str | None:
+        """gate 跳过的 tier 若是绑定链头（熔断/限速/配额），返回其名供回退来源标注."""
+        if failed_tier_name is None and tier.name in head_names:
+            return tier.name
+        return None
+
+    @staticmethod
+    def _log_bind_fallback(
+        bound_model: str | None,
+        tier: VendorTier,
+        tier_model: str,
+        from_tier_name: str | None,
+        head_names: list[str],
+    ) -> None:
+        """绑定会话由回退 tier 接单时记 INFO（谁接单、接谁的班、实际发了什么模型）.
+
+        接单 tier 本身是链头时不是回退，不记。
+        """
+        if not bound_model or from_tier_name is None or tier.name in head_names:
+            return
+        logger.info(
+            "Model Bind fallback: bound=%s, tier %s took over from %s with model %s",
+            bound_model,
+            tier.name,
+            from_tier_name,
+            tier_model,
+        )
 
     def _extract_session_title(self, request: CanonicalRequest) -> str:
         """封装模块级标题提取，注入实例持有的豁免前缀名单.
@@ -1247,10 +1336,14 @@ class _RouteExecutor:
                 client_model,
                 bound_model,
             )
-            body = {**body, "model": bound_model}
         effective_tiers = self._resolve_effective_tiers(
             canonical_request.session_key, policy=session_policy
         )
+        head_names = self._head_tier_names(session_policy)
+        tier_models = self._plan_bound_models(
+            bound_model, client_model, effective_tiers, head_names
+        )
+        skipped_head: str | None = None  # 因熔断/限速/配额被跳过的链头（绑定会话）
         last_idx = len(effective_tiers) - 1
 
         for i, tier in enumerate(effective_tiers):
@@ -1263,20 +1356,36 @@ class _RouteExecutor:
                 canonical_request,
                 session_record,
                 incompatible_reasons,
-                bound_model=bound_model,
             )
             if gate == "skip":
+                skipped_head = skipped_head or self._skipped_head(
+                    tier, head_names, failed_tier_name
+                )
+                continue
+            if bound_model and tier_models.get(tier.name, "") is None:
+                self._skip_unsupported_bound_model(
+                    tier, bound_model, incompatible_reasons
+                )
                 continue
 
             start = time.monotonic()
             usage: dict[str, Any] = {}
+            # 绑定会话逐 tier 改写模型（shadow copy，原 body 不变，后续 tier 重算）
+            tier_model = tier_models.get(tier.name)
+            tier_body = (
+                {**body, "model": tier_model}
+                if tier_model and tier_model != body.get("model")
+                else body
+            )
 
             try:
                 source_vendor = _RouteExecutor._determine_source_vendor(
-                    tier.name, failed_tier_name, session_record, body
+                    tier.name, failed_tier_name, session_record, tier_body
                 )
-                body_for_tier = self._prepare_body_for_tier(body, tier, source_vendor)
-                _mapped_model = tier.vendor.map_model(body.get("model", ""))
+                body_for_tier = self._prepare_body_for_tier(
+                    tier_body, tier, source_vendor
+                )
+                _mapped_model = tier.vendor.map_model(tier_body.get("model", ""))
                 async with tier.vendor.track_in_flight(_mapped_model):
                     async for chunk in tier.vendor.send_message_stream(
                         body_for_tier, headers
@@ -1306,15 +1415,22 @@ class _RouteExecutor:
                     + info.cache_read_tokens
                 )
                 duration = int((time.monotonic() - start) * 1000)
-                model = body.get("model", "unknown")
+                model = tier_body.get("model", "unknown")
                 model_served = usage.get("model_served") or tier.vendor.map_model(model)
-                self._log_model_drift(bound_model, tier, model_served)
+                self._log_model_drift(bound_model, tier, model_served, model)
                 if failed_tier_name is not None:
                     logger.info(
                         "Tier %s stream succeeded (took over from failed tier: %s)",
                         tier.name,
                         failed_tier_name,
                     )
+                self._log_bind_fallback(
+                    bound_model,
+                    tier,
+                    model,
+                    failed_tier_name or skipped_head,
+                    head_names,
+                )
                 self._recorder.log_model_call(
                     vendor=tier.name,
                     model_requested=model,
@@ -1370,10 +1486,10 @@ class _RouteExecutor:
                     failed_tier_name,
                     last_exc,
                     is_stream=True,
-                    request_body=body,
+                    request_body=tier_body,
                 )
                 if should_continue:
-                    self._log_failover_transition(tier, exc, self._tiers, i)
+                    self._log_failover_transition(tier, exc, effective_tiers, i)
                     continue
                 if is_last:
                     raise
@@ -1430,10 +1546,14 @@ class _RouteExecutor:
                 client_model,
                 bound_model,
             )
-            body = {**body, "model": bound_model}
         effective_tiers = self._resolve_effective_tiers(
             canonical_request.session_key, policy=session_policy
         )
+        head_names = self._head_tier_names(session_policy)
+        tier_models = self._plan_bound_models(
+            bound_model, client_model, effective_tiers, head_names
+        )
+        skipped_head: str | None = None  # 因熔断/限速/配额被跳过的链头（绑定会话）
         last_idx = len(effective_tiers) - 1
 
         for i, tier in enumerate(effective_tiers):
@@ -1446,31 +1566,55 @@ class _RouteExecutor:
                 canonical_request,
                 session_record,
                 incompatible_reasons,
-                bound_model=bound_model,
             )
             if gate == "skip":
+                skipped_head = skipped_head or self._skipped_head(
+                    tier, head_names, failed_tier_name
+                )
                 continue
+            if bound_model and tier_models.get(tier.name, "") is None:
+                self._skip_unsupported_bound_model(
+                    tier, bound_model, incompatible_reasons
+                )
+                continue
+
+            # 绑定会话逐 tier 改写模型（shadow copy，原 body 不变，后续 tier 重算）
+            tier_model = tier_models.get(tier.name)
+            tier_body = (
+                {**body, "model": tier_model}
+                if tier_model and tier_model != body.get("model")
+                else body
+            )
 
             try:
                 source_vendor = _RouteExecutor._determine_source_vendor(
-                    tier.name, failed_tier_name, session_record, body
+                    tier.name, failed_tier_name, session_record, tier_body
                 )
-                body_for_tier = self._prepare_body_for_tier(body, tier, source_vendor)
-                _mapped_model = tier.vendor.map_model(body.get("model", ""))
+                body_for_tier = self._prepare_body_for_tier(
+                    tier_body, tier, source_vendor
+                )
+                _mapped_model = tier.vendor.map_model(tier_body.get("model", ""))
                 async with tier.vendor.track_in_flight(_mapped_model):
                     resp = await tier.vendor.send_message(body_for_tier, headers)
 
                 if resp.status_code < 400:
                     duration = int((time.monotonic() - start) * 1000)
-                    model = body.get("model", "unknown")
+                    model = tier_body.get("model", "unknown")
                     model_served = resp.model_served or tier.vendor.map_model(model)
-                    self._log_model_drift(bound_model, tier, model_served)
+                    self._log_model_drift(bound_model, tier, model_served, model)
                     if failed_tier_name is not None:
                         logger.info(
                             "Tier %s message succeeded (took over from failed tier: %s)",
                             tier.name,
                             failed_tier_name,
                         )
+                    self._log_bind_fallback(
+                        bound_model,
+                        tier,
+                        model,
+                        failed_tier_name or skipped_head,
+                        head_names,
+                    )
                     self._recorder.log_model_call(
                         vendor=tier.name,
                         model_requested=model,
@@ -1511,7 +1655,7 @@ class _RouteExecutor:
                 if not is_semantic and _is_likely_request_format_error(
                     status_code=resp.status_code,
                     error_body_text=(resp.error_message or "")[:500],
-                    body=body,
+                    body=tier_body,
                 ):
                     is_semantic = True
                     logger.warning(
@@ -1521,7 +1665,7 @@ class _RouteExecutor:
                     )
 
                 if not is_last and is_semantic:
-                    diagnostic = _build_semantic_rejection_diagnostic(body)
+                    diagnostic = _build_semantic_rejection_diagnostic(tier_body)
                     # zhipu 等供应商的错误体含字段级诊断（如 [1210] 错误码 + request_id），
                     # 500 字符足以覆盖完整错误体，避免截断丢失关键细节
                     err_msg = (resp.error_message or "N/A")[:500]
@@ -1550,7 +1694,9 @@ class _RouteExecutor:
                     )
                     if not is_last:
                         next_tier = (
-                            self._tiers[i + 1] if i + 1 < len(self._tiers) else None
+                            effective_tiers[i + 1]
+                            if i + 1 < len(effective_tiers)
+                            else None
                         )
                         next_info = f" → next: {next_tier.name}" if next_tier else ""
                         logger.warning(
@@ -1563,9 +1709,9 @@ class _RouteExecutor:
                         continue
 
                 # 最后一层或不可 failover 的错误：记录并返回原始响应
-                _log_vendor_response_error(tier.name, resp, body, is_stream=False)
+                _log_vendor_response_error(tier.name, resp, tier_body, is_stream=False)
                 duration = int((time.monotonic() - start) * 1000)
-                model = body.get("model", "unknown")
+                model = tier_body.get("model", "unknown")
                 model_served = resp.model_served or tier.vendor.map_model(model)
                 self._recorder.log_model_call(
                     vendor=tier.name,
@@ -1633,22 +1779,16 @@ class _RouteExecutor:
         canonical_request: Any,
         session_record: Any,
         incompatible_reasons: list[str],
-        bound_model: str | None = None,
     ) -> str:
         """对单个 tier 执行能力门控和兼容性检查.
+
+        模型不再参与门控：绑定模型的 vendor 不认识该模型时，由
+        :meth:`_plan_bound_models` 换算为同档模型，而不是跳过该 tier。
 
         Returns:
             "eligible" — 通过所有门控，可执行请求
             "skip" — 未通过门控，跳过此 tier
         """
-        if bound_model and not tier.vendor.supports_model(bound_model):
-            incompatible_reasons.append(f"{tier.name}:model_not_supported")
-            logger.info(
-                "Tier %s skipped: bound model %s not supported by vendor",
-                tier.name,
-                bound_model,
-            )
-            return "skip"
         supported, reasons = tier.vendor.supports_request(request_caps)
         if not supported:
             reason_text = ",".join(sorted({r.value for r in reasons}))
