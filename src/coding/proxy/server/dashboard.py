@@ -15,10 +15,19 @@ from pydantic import BaseModel
 from pydantic_core import PydanticUndefined, to_jsonable_python
 from starlette.staticfiles import StaticFiles
 
+from ..clients import (
+    PiSetupError,
+    build_client_artifacts,
+    get_client_descriptor,
+    list_client_descriptors,
+    pi_setup_state,
+    write_pi_models_json,
+)
 from ..config.routing import VendorConfig
 from ..config.schema import ProxyConfig
 from ..config.ui_registry import REGISTRY
 from ..logging.db import TimePeriod
+from .security import ADMIN_TOKEN_HEADER, admin_token_matches
 
 # ── 品牌图标：Tabler prompt 核心笔划（> 与 _）+ 通透青绿圆环 ──────────────
 # 设计（方案 d05）：全透明底 + 青绿渐变细圆环（stroke 0.5，仅原 1/3，通透若隐）+
@@ -3003,7 +3012,7 @@ function formatSessionTags(str, max) {
   }
   return html;
 }
-function categoryLabel(t) { return t === 'cc' ? 'Claude Code' : (t === 'api' ? 'API' : (t === 'antigravity' ? 'Antigravity' : t)); }
+function categoryLabel(t) { return t === 'cc' ? 'Claude Code' : (t === 'api' ? 'API' : (t === 'antigravity' ? 'Antigravity' : (t === 'pi' ? 'PI' : t))); }
 function formatCategories(cats) {
   if (!cats) return '–';
   return cats.split(',').map(function(c) {
@@ -3423,6 +3432,21 @@ def _compute_cost_str(rows: list[dict], pricing_table: Any) -> str:
 # ── 路由注册 ──────────────────────────────────────────────────────────────
 
 
+def _clients_require_admin(request: Request) -> Response | None:
+    """Clients 接入 API 的 admin 校验（与 /api/config 同一口径）."""
+    from .config_routes import _configured_token
+
+    provided = request.headers.get(ADMIN_TOKEN_HEADER)
+    if provided and admin_token_matches(provided, _configured_token()):
+        return None
+    return Response(
+        content=b'{"error":"admin_token_required"}',
+        status_code=401,
+        media_type="application/json",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 def register_dashboard_routes(app: Any) -> None:
     """注册 Dashboard 相关路由与 ``/static`` 静态资源（重复调用幂等）."""
     from .. import __version__
@@ -3566,6 +3590,85 @@ def register_dashboard_routes(app: Any) -> None:
                 media_type="application/json",
             )
         result = {"sessions": sessions, "hours": hours}
+        return Response(
+            content=json.dumps(result, ensure_ascii=False).encode(),
+            status_code=200,
+            media_type="application/json",
+        )
+
+    @app.get("/api/dashboard/clients", include_in_schema=False)
+    async def dashboard_clients(request: Request) -> Response:
+        """返回 Coding Agent 客户端接入注册表：元数据 + 接入产物 + PI 文件状态."""
+        if (denied := _clients_require_admin(request)) is not None:
+            return denied
+        base_url = str(request.base_url).rstrip("/")
+        clients = []
+        for descriptor in list_client_descriptors():
+            clients.append(
+                {
+                    "category": descriptor.category,
+                    "label": descriptor.label,
+                    "docs_url": descriptor.docs_url,
+                    "session_attribution": descriptor.session_attribution,
+                    "artifacts": build_client_artifacts(descriptor.category, base_url),
+                    "file_state": (
+                        pi_setup_state(base_url)
+                        if descriptor.category == "pi"
+                        else None
+                    ),
+                }
+            )
+        return Response(
+            content=json.dumps(
+                {"base_url": base_url, "clients": clients}, ensure_ascii=False
+            ).encode(),
+            status_code=200,
+            media_type="application/json",
+        )
+
+    @app.post("/api/dashboard/clients/{category}/setup", include_in_schema=False)
+    async def dashboard_client_setup(category: str, request: Request) -> Response:
+        """执行客户端一键接入（当前仅 PI：合并写入 ~/.pi/agent/models.json）."""
+        if (denied := _clients_require_admin(request)) is not None:
+            return denied
+        if get_client_descriptor(category) is None:
+            return Response(
+                content=json.dumps(
+                    {"error": f"未知客户端类别: {category}"}, ensure_ascii=False
+                ).encode(),
+                status_code=404,
+                media_type="application/json",
+            )
+        if category != "pi":
+            return Response(
+                content=json.dumps(
+                    {
+                        "error": f"客户端 {category} 无文件写入动作（接入产物请手动配置）"
+                    },
+                    ensure_ascii=False,
+                ).encode(),
+                status_code=400,
+                media_type="application/json",
+            )
+        base_url = str(request.base_url).rstrip("/")
+        try:
+            result = write_pi_models_json(base_url)
+        except PiSetupError as exc:
+            return Response(
+                content=json.dumps({"error": str(exc)}, ensure_ascii=False).encode(),
+                status_code=422,
+                media_type="application/json",
+            )
+        except OSError as exc:
+            logger.error("dashboard_client_setup write error: %s", type(exc).__name__)
+            return Response(
+                content=json.dumps(
+                    {"error": f"写入失败: {type(exc).__name__}"}, ensure_ascii=False
+                ).encode(),
+                status_code=500,
+                media_type="application/json",
+            )
+        result["state"] = pi_setup_state(base_url)
         return Response(
             content=json.dumps(result, ensure_ascii=False).encode(),
             status_code=200,

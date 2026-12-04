@@ -303,7 +303,7 @@
   var TOKEN_KEY = 'coding-proxy.admin-token';
   var PILLS = [
     ['vendors', 'Vendors'], ['tiers', 'Tiers'], ['failover', 'Failover'], ['model_mapping', 'Model Mapping'],
-    ['pricing', 'Pricing'], ['native_api', 'Native API'], ['session_policies', 'Session Policies'], ['antigravity_gateway', 'Antigravity'], ['system', 'System'],
+    ['pricing', 'Pricing'], ['native_api', 'Native API'], ['session_policies', 'Session Policies'], ['antigravity_gateway', 'Antigravity'], ['clients', 'Clients'], ['system', 'System'],
   ];
   var MODE_TEXT = {
     store: '配置存储正常（config.db）',
@@ -1300,6 +1300,81 @@
       blank: function () { return { prefix: '', vendor: '' }; },
     }));
     body.appendChild(group(null, [field(spec('session_policies.title_exempt_prefixes'), bindRoot(['session_policies', 'title_exempt_prefixes']))]));
+  };
+
+  // ── Clients 接入注册表 ────────────────────────────────────
+  // 只读展示 + PI 一键写入；无 schema 字段，不参与保存/预检管线
+  var clientsState = null;
+  function clientsRequest(method, url, body) {
+    var headers = { 'X-Coding-Proxy-Admin': token() || '' };
+    var init = { method: method, headers: headers, cache: 'no-store', credentials: 'same-origin' };
+    if (body !== undefined) { headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
+    return fetch(url, init).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) { return { status: res.status, data: data || {} }; });
+    });
+  }
+  function copyText(text, el) {
+    navigator.clipboard.writeText(text).then(function () {
+      el.classList.add('copied'); el.textContent = '已复制';
+      setTimeout(function () { el.classList.remove('copied'); el.textContent = '复制'; }, 1500);
+    }, function () { /* 剪贴板不可用时保持原样 */ });
+  }
+  function clientCodeBlock(name, art) {
+    return h('div', { class: 'cfg-client-artifact' }, [
+      h('div', { class: 'cfg-field-label' }, [h('span', { text: name })]),
+      h('div', { class: 'cfg-client-code' }, [
+        h('pre', { class: 'cfg-client-pre', text: art.code }),
+        btn('复制', function () { copyText(art.code, this); }, 'cfg-btn-sm cfg-client-copy'),
+      ]),
+      art.hint ? h('p', { class: 'cfg-note', text: art.hint }) : null,
+    ]);
+  }
+  function piStateBadge(fs) {
+    if (!fs) return null;
+    if (fs.configured) return badge('已接入', 'ok', 'models.json 已指向本代理');
+    if (fs.exists) return badge('未接入', 'warn', 'models.json 存在但未指向本代理');
+    return badge('未配置', 'muted', 'models.json 尚不存在');
+  }
+  function loadClients() {
+    clientsRequest('GET', '/api/dashboard/clients').then(function (r) {
+      if (r.status === 200) { clientsState = r.data; if (S.pill === 'clients') rerender(); return; }
+      clientsState = { error: r.status === 401 ? '管理 token 无效' : ('加载失败（HTTP ' + r.status + '）') };
+      if (S.pill === 'clients') rerender();
+    });
+  }
+  function clientSetupBtn(c) {
+    if (c.category !== 'pi') return null;
+    return btn('写入 models.json', function () {
+      clientsRequest('POST', '/api/dashboard/clients/pi/setup').then(function (r) {
+        if (r.status === 200) {
+          clientsState = null; loadClients();
+          S.notice = { kind: 'ok', text: r.data.changed ? 'models.json 已更新' : 'models.json 已是目标状态，未改动', lines: [r.data.state && r.data.state.path, r.data.backup ? ('备份: ' + r.data.backup) : null].filter(Boolean) };
+          rerender();
+          return;
+        }
+        S.notice = { kind: 'err', text: errText(r.data) || ('写入失败（HTTP ' + r.status + '）') };
+        rerender();
+      });
+    }, 'cfg-btn-sm');
+  }
+  RENDER.clients = function (body) {
+    body.appendChild(sectionHead('Clients', null, []));
+    body.appendChild(h('p', { class: 'cfg-note', text: 'Coding Agent 客户端接入本代理的配置产物与状态；用量按 User-Agent 自动归因（client_category），无需额外上报。' }));
+    if (!clientsState) {
+      body.appendChild(h('p', { class: 'cfg-note', text: '加载中…' }));
+      loadClients();
+      return;
+    }
+    if (clientsState.error) {
+      body.appendChild(banner('err', clientsState.error));
+      return;
+    }
+    clientsState.clients.forEach(function (c) {
+      var card = h('div', { class: 'cfg-client-card' }, [sectionHead(c.label, null, [piStateBadge(c.file_state), clientSetupBtn(c), h('a', { class: 'cfg-client-docs', href: c.docs_url, target: '_blank', rel: 'noreferrer', text: '文档 ↗' })])]);
+      card.appendChild(h('p', { class: 'cfg-note', text: '会话归因: ' + c.session_attribution }));
+      Object.keys(c.artifacts || {}).forEach(function (k) { card.appendChild(clientCodeBlock(k, c.artifacts[k])); });
+      body.appendChild(card);
+    });
   };
 
   RENDER.system = function (body) {
