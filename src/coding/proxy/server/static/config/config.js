@@ -108,6 +108,7 @@
   function pillOf(path) {
     var head = String(path || '').split('.')[0];
     if (head === 'antigravity_gateway') return 'clients';  // Antigravity 配置节并入 Clients pill 展示
+    if (head === 'native_api') return 'vendors';  // Native API 作为 Vendors 的子项展示
     return EDITABLE.indexOf(head) >= 0 ? head : 'system';
   }
 
@@ -304,7 +305,7 @@
   var TOKEN_KEY = 'coding-proxy.admin-token';
   var PILLS = [
     ['vendors', 'Vendors'], ['tiers', 'Tiers'], ['failover', 'Failover'], ['model_mapping', 'Model Mapping'],
-    ['pricing', 'Pricing'], ['native_api', 'Native API'], ['session_policies', 'Session Policies'], ['clients', 'Clients'], ['system', 'System'],
+    ['pricing', 'Pricing'], ['session_policies', 'Session Policies'], ['clients', 'Clients'], ['system', 'System'],
   ];
   var MODE_TEXT = {
     store: '配置存储正常（config.db）',
@@ -566,7 +567,9 @@
   function syncUrl() {
     try {
       var url = new URL(window.location.href);
-      url.searchParams.set('section', S.pill === 'vendors' && S.vendor ? 'vendors.' + S.vendor : S.pill);
+      url.searchParams.set('section', S.pill === 'vendors' && S.vendor
+        ? (S.vendor === 'native_api' ? 'native_api' : 'vendors.' + S.vendor)
+        : S.pill);
       window.history.replaceState(window.history.state, '', url);
     } catch (e) { /* ignore */ }
   }
@@ -575,6 +578,7 @@
       var parts = (new URL(window.location.href).searchParams.get('section') || '').split('.');
       if (PILLS.some(function (p) { return p[0] === parts[0]; })) S.pill = parts[0];
       else if (parts[0] === 'antigravity_gateway') S.pill = 'clients';  // 旧深链接兼容：Antigravity 已并入 Clients
+      else if (parts[0] === 'native_api') { S.pill = 'vendors'; S.vendor = 'native_api'; }  // 旧深链接兼容：Native API 已并入 Vendors
       if (parts[0] === 'vendors' && parts[1]) S.vendor = parts[1];
     } catch (e) { /* ignore */ }
   }
@@ -978,6 +982,10 @@
   // ── Sections ──────────────────────────────────────────────
   var RENDER = {};
   function vendorDirty(t) {
+    if (t === 'native_api') {
+      return dirtySections(S.base, S.work).indexOf('native_api') >= 0
+        || activeOps(S.ops).some(function (k) { return k.split('.')[0] === 'native_api'; });
+    }
     var p = 'vendors.' + t + '.';
     return !deepEqual(findVendor(S.base.vendors, t), findVendor(S.work.vendors, t)) || activeOps(S.ops).some(function (k) { return k.indexOf(p) === 0; });
   }
@@ -988,13 +996,19 @@
     var present = vendorMap(S.work.vendors);
     var types = (S.work.vendors || []).map(function (v) { return v.vendor; });
     vendorTypes().forEach(function (t) { if (types.indexOf(t) < 0) types.push(t); });
-    if (types.indexOf(S.vendor) < 0) S.vendor = types[0];
+    if (types.indexOf(S.vendor) < 0 && S.vendor !== 'native_api') S.vendor = types[0];
+    var nativeCls = 'range-btn' + (S.vendor === 'native_api' ? ' active' : '') + (vendorDirty('native_api') ? ' cfg-has-dot' : '') + (errorAt('native_api') ? ' cfg-has-err' : '');
     body.appendChild(h('div', { class: 'cfg-subpills', role: 'group', 'aria-label': 'Vendors' }, types.map(function (t) {
       var v = present[t];
       var cls = 'range-btn' + (S.vendor === t ? ' active' : '') + (!v || v.enabled === false ? ' cfg-muted' : '') +
         (vendorDirty(t) ? ' cfg-has-dot' : '') + (errorAt('vendors.' + t) ? ' cfg-has-err' : '');
       return h('button', { type: 'button', class: cls, text: t, 'data-vendor': t, 'aria-current': S.vendor === t ? 'true' : null, onclick: function () { goPill('vendors', t); } });
-    }).concat([h('span', { class: 'cfg-spacer' }), resetBtn('vendors')])));
+    }).concat([
+      h('span', { class: 'cfg-spacer' }),
+      h('button', { type: 'button', class: nativeCls, text: 'Native API', 'data-vendor': 'native_api', 'aria-current': S.vendor === 'native_api' ? 'true' : null, onclick: function () { goPill('vendors', 'native_api'); } }),
+      resetBtn('vendors'),
+    ])));
+    if (S.vendor === 'native_api') { RENDER.native_api(body); return; }
     var t = S.vendor, vendor = present[t];
     if (!vendor) {
       body.appendChild(group(null, [
@@ -1448,6 +1462,7 @@
   }
   function sectionLabel(s) {
     if (s === 'antigravity_gateway') return 'Clients › Antigravity Gateway';
+    if (s === 'native_api') return 'Vendors › Native API';
     for (var i = 0; i < PILLS.length; i++) if (PILLS[i][0] === s) return PILLS[i][1];
     return s;
   }
