@@ -5082,3 +5082,56 @@ class TestCategoryCredentialFilter:
         assert resp.status_code == 200
         cred_v.send_message.assert_called_once()
         zhipu.send_message.assert_not_called()
+
+
+# ── client_category 凭证层过滤提示去重 ──────────────────────────
+
+
+def _cred_vendor(name: str, requires: bool) -> BaseVendor:
+    """spec=BaseVendor 的 MagicMock 对 bool 属性返回真值 MagicMock，必须显式赋值."""
+    v = _mock_vendor(name)
+    v.requires_client_credentials = requires
+    return v
+
+
+class TestCredentialSkipLogDedup:
+    """同一 (client_category, 被跳过 tier 集合) 的跳过提示只在首次打 INFO，之后降为 DEBUG."""
+
+    def test_skip_hint_logged_once_per_category_and_tier_set(self, caplog):
+        anth = _cred_vendor("anthropic", True)
+        glm = _cred_vendor("zhipu", False)
+        ex = _executor([_make_tier(anth), _make_tier(glm)])
+        with caplog.at_level("DEBUG", logger="coding.proxy.routing.executor"):
+            for _ in range(3):
+                assert [
+                    t.name for t in ex._filter_tiers_for_category(ex._tiers, "pi")
+                ] == ["zhipu"]
+        skips = [
+            r for r in caplog.records if "skip credential-dependent tiers" in r.message
+        ]
+        assert [r.levelname for r in skips] == ["INFO", "DEBUG", "DEBUG"]
+
+    def test_different_tier_set_logs_again(self, caplog):
+        anth = _cred_vendor("anthropic", True)
+        ag = _cred_vendor("antigravity", True)
+        glm = _cred_vendor("zhipu", False)
+        ex = _executor([_make_tier(anth), _make_tier(ag), _make_tier(glm)])
+        with caplog.at_level("INFO", logger="coding.proxy.routing.executor"):
+            ex._filter_tiers_for_category(
+                ex._tiers, "pi"
+            )  # ['anthropic', 'antigravity']
+            ex._filter_tiers_for_category(
+                ex._tiers[:1] + ex._tiers[2:], "pi"
+            )  # ['anthropic'] → 新集合，再提示一次
+            ex._filter_tiers_for_category(ex._tiers, "pi")  # 旧集合 → 不再 INFO
+        skips = [
+            r for r in caplog.records if "skip credential-dependent tiers" in r.message
+        ]
+        assert len(skips) == 2
+
+    def test_cc_never_logs(self, caplog):
+        anth = _cred_vendor("anthropic", True)
+        ex = _executor([_make_tier(anth), _make_tier(_cred_vendor("zhipu", False))])
+        with caplog.at_level("DEBUG", logger="coding.proxy.routing.executor"):
+            ex._filter_tiers_for_category(ex._tiers, "cc")
+        assert not [r for r in caplog.records if "credential" in r.message]

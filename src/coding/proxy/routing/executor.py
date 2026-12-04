@@ -969,6 +969,9 @@ class _RouteExecutor:
             "copilot": "github",
             "antigravity": "google",
         }
+        # 按 client_category 跳过凭证依赖层的提示只在对应该 (类别, 被跳过 tier 集合)
+        # 首次出现时打 INFO，之后降为 DEBUG：每个请求都会走这步过滤，否则日志刷屏
+        self._credential_skip_seen: set[tuple[str, tuple[str, ...]]] = set()
 
     def _validate_title_vendor_bindings(self) -> None:
         """启动期校验标题绑定引用的 vendor 均存在,缺失则告警.
@@ -1048,28 +1051,40 @@ class _RouteExecutor:
                 seen.add(tier.name)
         return self._filter_tiers_for_category(ordered, client_category)
 
-    @staticmethod
     def _filter_tiers_for_category(
-        tiers: list[VendorTier], client_category: str
+        self, tiers: list[VendorTier], client_category: str
     ) -> list[VendorTier]:
         """按客户端类别过滤依赖客户端凭证的 tier.
 
         非默认类别（如 PI）的流量不携带 Claude Code OAuth 登录态，转发到
         透明代理型供应商（anthropic）必然 401：既浪费一次必败请求，又会
         推高该层熔断/限速状态、拖慢后续故障转移。过滤后保底至少保留一层。
+
+        提示去重：同一 (client_category, 被跳过 tier 集合) 只在首次出现时打
+        INFO，之后降为 DEBUG——每个请求都会经过这里，不去重会刷屏。
         """
         if client_category in ("", "cc"):
             return tiers
         filtered = [t for t in tiers if not t.vendor.requires_client_credentials]
         if not filtered:
-            logger.warning(
+            key = (client_category, ("*",))
+            log = (
+                logger.warning
+                if key not in self._credential_skip_seen
+                else logger.debug
+            )
+            self._credential_skip_seen.add(key)
+            log(
                 "client_category=%s: all tiers require client credentials, keep unfiltered",
                 client_category,
             )
             return tiers
         dropped = [t.name for t in tiers if t.vendor.requires_client_credentials]
         if dropped:
-            logger.info(
+            key = (client_category, tuple(dropped))
+            log = logger.info if key not in self._credential_skip_seen else logger.debug
+            self._credential_skip_seen.add(key)
+            log(
                 "client_category=%s: skip credential-dependent tiers %s",
                 client_category,
                 dropped,
