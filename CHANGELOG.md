@@ -2,6 +2,14 @@
 
 本文件基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 规范维护，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.6.12](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.12) - 2026-12-04
+
+> 本版主轴：PI CLI 接入 coding-proxy，与 Claude Code 等同走 `/v1/messages` 主链路；Config 页新增 Clients 接入管理。
+
+- feat(clients): **PI CLI（pi.dev）接入，用量按 UA 自动归因**：PI 的 Anthropic 通道原生说 Anthropic Messages 协议，经 `~/.pi/agent/models.json` 把内置 anthropic provider 指向本代理后，与 Claude Code 复用同一条 vendor 路由链（模型映射、N 级 failover、Model Bind、用量成本统计全部等同生效）；代理按 User-Agent 自动归因客户端类别（`claude-cli/` → `cc`、`pi/` → `pi`，未命中回退 `cc`），`client_category` 识别规则收拢到新增的客户端注册表 `clients.py`（SSOT），后续接入其他 Coding Agent 客户端只需追加一条 descriptor；PI 的 `models.json` 产物内置 compat 两键，让其发送 `x-session-id`，Sessions 页会话归因与 Model Bind 因此对 PI 激活（#337）；
+- feat(dashboard): **Config 页新增 Clients 页签**：展示每个客户端的接入产物（env 块 / models.json 片段）与复制按钮，PI 支持一键合并写入 `~/.pi/agent/models.json`（幂等、写入前自动备份、损坏文件拒绝覆盖），新增 `GET /api/dashboard/clients` 与 `POST /api/dashboard/clients/{category}/setup` 端点（admin 鉴权）（#337）；
+- docs(clients): quickstart 补「接入其他 Coding Agent 客户端」小节，api-reference 补 `/v1/messages` 的 UA 归因说明与 Clients 接入 API 章节；README 首图徽标更新为 v0.6.12（#337）；
+
 ## [v0.6.11](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.11) - 2026-12-04
 
 > 本版主轴：Model Bind 绑定的模型出现故障时，不再直接报错，而是回退到其他 vendor 的同档模型。
