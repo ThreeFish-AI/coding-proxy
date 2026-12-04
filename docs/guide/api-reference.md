@@ -29,6 +29,9 @@
     - [12.4 GET /api/dashboard/subscriptions](#124-get-apidashboardsubscriptions)
   - [13. 原生 API 透传端点](#13-原生-api-透传端点)
   - [14. Antigravity 客户端透传端点](#14-antigravity-客户端透传端点)
+  - [15. Dashboard Clients 接入 API](#15-dashboard-clients-接入-api)
+    - [15.1 GET /api/dashboard/clients](#151-get-apidashboardclients)
+    - [15.2 POST /api/dashboard/clients/{category}/setup](#152-post-apidashboardclientscategorysetup)
 
 </details>
 
@@ -43,7 +46,7 @@ curl -I http://127.0.0.1:3392/
 
 ## 2. POST /v1/messages
 
-代理 Anthropic Messages API，支持流式（SSE）与非流式请求。请求经过规范化处理后，路由至配置的 vendor tier 链；若当前 tier 不可用或返回可恢复错误，自动故障转移至下一 tier。
+代理 Anthropic Messages API，支持流式（SSE）与非流式请求。请求经过规范化处理后，路由至配置的 vendor tier 链；若当前 tier 不可用或返回可恢复错误，自动故障转移至下一 tier。用量落账按请求 `User-Agent` 前缀自动归因客户端类别（`client_category`）：`claude-cli/` 记为 `cc`（Claude Code，默认回退值），`pi/` 记为 `pi`（[PI](https://docs.pi.dev/latest/)）；类别由 [客户端接入注册表](../../src/coding/proxy/clients.py) 统一定义，Sessions 页与用量统计按类别分组展示。
 
 ### 2.1 请求格式
 
@@ -429,3 +432,23 @@ export CLOUD_CODE_URL="http://127.0.0.1:3392/api/antigravity"   # Antigravity �
 ```
 
 上游默认 `https://daily-cloudcode-pa.googleapis.com`，可经 `ANTIGRAVITY_GATEWAY_BASE_URL` 覆写；未启用时端点返回 404。配置与接入指引参见 [配置字段参考 — antigravity_gateway](../arch/config-reference.md#12-antigravity_gateway--antigravity-客户端透传配置) 与 [用户指引 § 4.8](../user-guide.md#48-antigravity_gateway--antigravity-ide-客户端透传)。
+
+## 15. Dashboard Clients 接入 API
+
+Coding Agent 客户端接入注册表的读写端点（Dashboard → Config → Clients 页签消费），鉴权与 `/api/config` 同口径（`X-Coding-Proxy-Admin` 请求头）。客户端元数据、UA 识别规则与接入产物由 [客户端接入注册表](../../src/coding/proxy/clients.py) 单点定义，新增客户端时在该模块追加一条 `ClientDescriptor` 即可同时进入识别与展示链路。
+
+### 15.1 GET /api/dashboard/clients
+
+返回全部内置客户端的接入元数据、接入产物（按当前访问地址生成）与 PI `models.json` 文件状态：
+
+```bash
+curl http://127.0.0.1:3392/api/dashboard/clients -H "X-Coding-Proxy-Admin: $TOKEN"
+```
+
+返回结构：`base_url`（本次请求的代理地址，产物据此生成）与 `clients` 数组，每条含 `category`（`cc` / `pi`）、`label`、`docs_url`、`session_attribution`（会话归因能力说明）、`artifacts`（`env` / `models_json` 等产物条目，含 `language`、`code`、`hint`）、`file_state`（仅 PI：`path`、`exists`、`configured`、`current_base_url`；CC 为 `null`）。
+
+### 15.2 POST /api/dashboard/clients/{category}/setup
+
+执行客户端一键接入动作。当前仅 `pi` 支持：把 `baseUrl`、`apiKey`、`compat` 三键合并写入 `~/.pi/agent/models.json` 的 `providers.anthropic`（目录经 `PI_CODING_AGENT_DIR` 覆盖），其余既有内容原样保留；文件有变化时先备份为 `models.json.bak-<时间戳>`，落盘走临时文件 + 原子替换，目标状态已满足时幂等返回 `changed: false`。
+
+返回结构：`changed`、`path`、`backup`（有备份时）、`state`（写入后的文件状态）。错误形态：未知 `category` 返回 404；`cc` 等无文件动作的客户端返回 400；`models.json` 不是合法 JSON 或根节点非对象时返回 422 且不改动原文件。

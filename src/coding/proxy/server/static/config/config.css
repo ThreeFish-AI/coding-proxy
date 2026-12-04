@@ -232,3 +232,18 @@ html:has(#config-root .cfg-savebar:not([hidden])) { scroll-padding-bottom: 120px
   .cfg-row .cfg-info-wrap { position: static; }
   .cfg-row .cfg-tip { left: 0; top: 100%; transform: none; max-width: calc(100vw - 5rem); } /* 展开在行的下方，不盖住自己的 ⓘ */
 }
+
+/* ── Clients 接入注册表 ─────────────────────────────────── */
+.cfg-client-card { margin-bottom: 16px; padding-bottom: 4px; }
+.cfg-client-artifact { margin: 8px 0 14px; }
+.cfg-client-code { display: flex; gap: 8px; align-items: stretch; }
+.cfg-client-pre {
+  flex: 1; margin: 0; padding: 10px 12px; overflow-x: auto;
+  background: var(--cfg-control-bg); border: 1px solid var(--border); border-radius: 6px;
+  font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre; color: var(--text);
+}
+.cfg-client-copy { flex: none; align-self: flex-start; min-width: 52px; }
+.cfg-client-copy.copied { color: var(--accent-green, #4ade80); }
+.cfg-client-docs { font-size: 13px; color: var(--accent-blue); text-decoration: none; }
+.cfg-client-docs:hover { text-decoration: underline; }

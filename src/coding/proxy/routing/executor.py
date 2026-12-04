@@ -1457,6 +1457,7 @@ class _RouteExecutor:
                         request_id=info.request_id,
                     ),
                     session_key=canonical_request.session_key,
+                    client_category=canonical_request.client_category,
                 )
                 self._router._active_vendor_name = tier.name  # 更新活跃供应商
                 return
@@ -1640,6 +1641,7 @@ class _RouteExecutor:
                             usage=resp.usage,
                         ),
                         session_key=canonical_request.session_key,
+                        client_category=canonical_request.client_category,
                     )
                     self._router._active_vendor_name = tier.name  # 更新活跃供应商
                     return resp
@@ -1733,6 +1735,7 @@ class _RouteExecutor:
                         vendor=tier.name, model_served=model_served, usage=resp.usage
                     ),
                     session_key=canonical_request.session_key,
+                    client_category=canonical_request.client_category,
                 )
                 return resp
 
