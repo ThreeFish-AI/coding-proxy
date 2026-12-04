@@ -74,6 +74,8 @@ class CanonicalRequest:
     metadata: dict[str, Any]
     tool_names: list[str]
     supports_json_output: bool
+    client_category: str = "cc"
+    """客户端类别（``cc`` / ``pi`` ...），由 User-Agent 识别，未命中回退 ``cc``."""
 
 
 # ═══════════════════════════════════════════════════════════════

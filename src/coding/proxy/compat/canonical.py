@@ -14,6 +14,7 @@ import json
 import uuid
 from typing import Any
 
+from ..clients import identify_client_category
 from ..model.compat import (  # noqa: F401
     CanonicalMessagePart,
     CanonicalPartType,
@@ -35,6 +36,7 @@ def build_canonical_request(
     trace_id = str(uuid.uuid4())
     request_id = _extract_request_id(body, headers, trace_id)
     session_key = _derive_session_key(body, headers)
+    client_category = identify_client_category(headers)
     thinking = _extract_thinking(body)
     messages = _extract_parts(body.get("messages", []))
     metadata = body.get("metadata") if isinstance(body.get("metadata"), dict) else {}
@@ -58,6 +60,7 @@ def build_canonical_request(
             isinstance(response_format, dict)
             and str(response_format.get("type", "")).startswith("json")
         ),
+        client_category=client_category,
     )
 
 
