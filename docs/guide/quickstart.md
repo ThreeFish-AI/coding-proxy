@@ -90,6 +90,28 @@ export ANTHROPIC_BASE_URL=http://127.0.0.1:3392
 
 Claude Code 使用的 OAuth token 会被代理透传到 Anthropic API，无需额外配置认证信息。
 
+### 接入其他 Coding Agent 客户端（PI 等）
+
+其他 Coding Agent 客户端同样经 `/v1/messages` 透传，用量按 `User-Agent` 自动归因。以 [PI](https://docs.pi.dev/latest/) 为例：PI 无 env 重定向通道，需在其 `models.json` 中把内置 `anthropic` provider 指向本代理。打开 Dashboard → Config → **Clients** 页签，复制对应产物（或对 PI 直接点击「写入 models.json」一键合并写入），无需手工编排：
+
+```bash
+export CODING_PROXY_TOKEN="coding-proxy"   # PI 要求 apiKey 非空，代理不校验该值
+```
+
+```json
+{
+  "providers": {
+    "anthropic": {
+      "baseUrl": "http://127.0.0.1:3392",
+      "apiKey": "$CODING_PROXY_TOKEN",
+      "compat": { "sendSessionAffinityHeaders": true, "sessionAffinityFormat": "openrouter" }
+    }
+  }
+}
+```
+
+写入 `~/.pi/agent/models.json`（若此前在 PI 内 `/login` 过 Anthropic，请先 `/logout anthropic`，`auth.json` 凭证优先级更高）。`compat` 两键让 PI 发送 `x-session-id`，Sessions 页与 Model Bind 的会话归因依赖该头。接入后 PI 与 Claude Code 共用同一条 vendor 路由链（模型映射、故障转移、Model Bind、用量成本统计全部等同生效）。
+
 ### 验证集成
 
 1. 确保 coding-proxy 正在运行：`coding-proxy status`
