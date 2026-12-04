@@ -937,8 +937,9 @@ def test_session_policies_section_renders_model_fields():
         "itemFields(parts.concat(['bindable_models']), i, "
         "['label', 'model', 'tiers', 'exclude'])" in src
     )
-    # policies 条目编辑器含 model 覆盖字段
+    # policies 条目编辑器含 model 覆盖字段与 client_category 匹配条件
     assert (
         "itemFields(parts.concat(['policies']), i, "
-        "['name', 'match.session_keys', 'tiers', 'model'])" in src
+        "['name', 'match.session_keys', 'match.client_category', 'tiers', 'model'])"
+        in src
     )
