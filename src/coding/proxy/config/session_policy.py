@@ -71,7 +71,7 @@ class BindableModel(BaseModel):
     """可绑定模型清单条目 — 用户对 Model Bind 下拉的显式定制层.
 
     下拉选项 = 内置 vendor 目录（按激活 vendor 过滤）∪ 本清单：同名条目
-    本清单覆盖 label/tiers（tiers 留空继承内置锁定值），exclude=True 剔除
+    本清单覆盖 label/tiers（tiers 留空继承内置归属值），exclude=True 剔除
     内置同名条目。完整合成规则见 vendors/model_catalog.py.
     """
 
@@ -86,7 +86,7 @@ class BindableModel(BaseModel):
     tiers: list[str] = Field(
         default_factory=list,
         description=(
-            "随绑定重排的 vendor 优先级列表（空 = 继承内置目录的锁定 tiers，"
+            "绑定后优先承接的 vendor 列表（空 = 继承内置目录的归属 tiers，"
             "纯自定义条目留空则沿用全局链路顺序）。"
         ),
     )

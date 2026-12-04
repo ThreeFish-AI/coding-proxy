@@ -11,9 +11,10 @@
 - 合成结果注入 ``RequestRouter._bindable_models``，/api/status 展示、
   PUT /api/session-vendor 白名单校验、generations 热切换迁移三个消费点
   共用 ``get_bindable_models()`` 单一出口，天然联动
-- 绑定语义为 vendor.model 锁定：内置条目 tiers 指向原生归属 vendor，
-  executor 侧严格链（见 executor._pinned_tier_names）保证绑定模型只发给
-  原生支持它的 vendor，不做跨系列静默降级
+- 绑定语义为「归属 vendor 优先 + 同档回退」：内置条目 tiers 指向原生归属
+  vendor，executor 将其置于链头（见 executor._pinned_tier_names），其后
+  接订阅状态顺序的其余 tier；归属 vendor 故障时回退 tier 按档位换算请求
+  模型（见 routing/model_level.py），由其自己的 model_mapping 落到同档
 - ``builtin_identity_rules`` 为 native 系 vendor 的目录内模型合成
   identity 映射规则（pattern=target，追加在用户规则之后），从构造上消灭
   ModelMapper default 回退对绑定模型的静默改写
@@ -39,7 +40,7 @@ _NATIVE_MAPPER_VENDORS = frozenset(
 
 @dataclass(frozen=True)
 class CatalogEntry:
-    """内置目录条目 — vendor.model 锁定语义的最小单元."""
+    """内置目录条目 — 模型与其归属 vendor 的最小单元."""
 
     label: str
     model: str
@@ -48,7 +49,7 @@ class CatalogEntry:
 
 
 def _entry(label: str, model: str, vendor: str) -> CatalogEntry:
-    """构造 tiers 锁定原生归属 vendor 的目录条目."""
+    """构造 tiers 归属原生 vendor 的目录条目."""
     return CatalogEntry(label=label, model=model, vendor=vendor, tiers=(vendor,))
 
 
@@ -143,16 +144,16 @@ def compose_bindable_catalog(
     - config 清单为空 = 整体关闭模型绑定（含内置目录与 pricing 派生条目，
       保留「空清单即禁用」的既有语义作为 off 开关）
     - pricing 行仅取 native vendor（``_NATIVE_MAPPER_VENDORS``）且在激活链：
-      配价即入目录（派生条目 label = model 名，tiers 锁定该 vendor，自动获得
+      配价即入目录（派生条目 label = model 名，tiers 归属该 vendor，自动获得
       identity 映射规则），填补内置目录滞后于上游新型号的缺口；按 (vendor,
       model) 精确去重，与内置/config 同名时让位
     - 下线以 model 为粒度：同名模型任一 pricing 行 ``online: false`` 即视为
       下线，条目带 ``offline: true`` 标记——不进 ``get_bindable_models()``
-      下拉与 PUT 校验，executor 锁定链与热切换迁移仍可见（已绑会话保留）
+      下拉与 PUT 校验，executor 链头解析与热切换迁移仍可见（已绑会话保留）
     - 按 model 去重；config 同名条目覆盖 label，tiers 非空时覆盖 tiers，
       ``exclude=True`` 时剔除该内置/派生条目（纯自定义条目 exclude 无效，warning）
     - config 纯自定义条目（model 不在内置目录）原样保留：tiers 留空表示
-      沿用全局链路顺序（executor 侧仍受支持性门控保护）
+      沿用全局链路顺序（executor 侧只让认识该模型的 tier 接单）
     - 返回条目含 vendor 字段（内置归属 / pricing 归属或 "custom"），供前端
       optgroup 分组
     """
@@ -262,7 +263,7 @@ def builtin_identity_rules(
     """为合成目录中 native 系 vendor 的模型合成 identity 映射规则.
 
     规则形如 ``pattern=target=model、vendors=[vendor]``、非 regex、追加在
-    用户显式规则之后。归属 vendor 判定：entry 的锁定 tiers 优先；custom
+    用户显式规则之后。归属 vendor 判定：entry 的归属 tiers 优先；custom
     条目 tiers 为空时按原生模型名前缀族兜底（如 glm-9.9 → zhipu）。
     作用：目录内模型发往归属 vendor 时 exact 命中原名，杜绝 default 回退
     静默改写；漂移告警的 reason=exact 亦不误报。
