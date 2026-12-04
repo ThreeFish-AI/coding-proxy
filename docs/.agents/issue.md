@@ -27,6 +27,7 @@
 | I-015 | Dashboard 编辑 Model Calling 并行度时轮询提交半截输入、每次编辑连发两个 PUT | ✅ 已完成 | 2026-11-27 | [详情](#I-015) |
 | I-016 | Overview 分布卡图形区下限 250px 高过 3 行订阅卡，订阅卡底部留白 81px（下限改为 180px，两卡等高） | ✅ 已完成 | 2026-11-28 | [详情](#I-016) |
 | I-017 | Antigravity 透传会话在 Sessions 页 Title 列恒为「–」（gateway 只旁路记账、从不写标题，改为从首个 user 回合的 `<USER_REQUEST>` 内文成题） | ✅ 已完成 | 2026-12-03 | [详情](#I-017) |
+| I-018 | Model Bind 绑定会话在绑定模型的 vendor 故障时不回退（429 直接透出、熔断时 400）；改为归属 vendor 优先、按订阅状态顺序回退到其他 vendor 的同档模型 | ✅ 已完成 | 2026-12-04 | [详情](#I-018) |
 
 ---
 
@@ -643,5 +644,30 @@ Sessions 页的 Title 列与展开详情对 Antigravity 会话恒显示「–」
 **同类问题影响与处理注意事项**
 
 标题取的是首条用户请求原文（本机首回合中位数约 211 字符），不是摘要，152px 列宽下靠悬停看全文。拿不到标题的形态：sub-agent 轨迹（无壳）、上下文压缩后才被 proxy 看到的长会话（首条 user 文本以 `<COMPACTED_HISTORY>` 开头）、首回合只有图片；这些靠 DEBUG 原因码取证后再扩规则（#329）。升级前已存在的未压缩会话续聊一轮即自动补写。`scripts/backfill_session_titles.py` 只读 CC 转录，不能用来回填 antigravity 会话。客户端自带的会话标题（`Conversation ID: <uuid>, Title: <title>`）只采证不采用（#326）。gateway 对 executor 私有函数的依赖待抽模块解除（#328）；Sessions 页对非 cc 会话的渲染缺陷见 #327。
+
+---
+
+<a id="I-018"></a>
+## I-018：Model Bind 绑定会话在绑定模型的 vendor 故障时不回退（429 直接透出、熔断时 400）；改为归属 vendor 优先、按订阅状态顺序回退到其他 vendor 的同档模型
+
+**问题描述**
+
+用户给 Sessions 页的某个会话设了 Model Bind（如 GLM-5.4）后，该模型的调用出现 429、529、额度用光时，代理不像 Default 那样从订阅状态里的 vendor 优先级找下一个可用 vendor，而是把错误直接返回给客户端。期望的行为是按订阅状态顺序回退到其他 vendor 的同级别模型（GLM-5.4 对应 Opus，GLM-5.3-Flash 对应 Sonnet，以此类推）。
+
+**表因根因**
+
+表因：mock 复现同一 zhipu 故障，Default 由 anthropic 接单返回 200，Model Bind=glm-5.4 在 429 时直接返回 429（anthropic 从未被调用），在 zhipu 断路器 OPEN 时返回 400「绑定模型 glm-5.4 的锁定 vendor 链无可用层级」。根因：PR #291 为「绑定模型只发给原生支持它的 vendor、不做跨系列静默降级」设计了严格链，`_resolve_effective_tiers` 对带归属 tiers 的目录条目只返回归属 vendor、不尾部追加，它就是最后一层，任何错误都没有下一层可换；`_try_gate_tier` 的模型门控又会把不认识绑定模型的 vendor 整个跳过，即便放开链路也无法回退。当时的取舍是「可用性换确定性」，与这次的使用预期相反。
+
+**处理方式**
+
+链路改为「链头 + 订阅顺序尾部」：链头取 `policy.tiers`（空则取目录条目的归属 vendor），其后接其余 tier，顺序即订阅状态（Overview 拖拽）的当前顺序；触发条件、熔断、限速、cap error、health check 全部复用现有 failover 机制，绑定本身不改写，归属 vendor 恢复后下一请求自动回到它。模型门控下线，改为逐 tier 计算请求模型（`routing/model_level.py`）：vendor 认识绑定模型发原名，否则按绑定档位（opus / sonnet / haiku）换算为该档位的 Claude 名，由对方 vendor 自己的 `model_mapping` 落到同档模型。档位由现有 `model_mapping` 反查（规范名与客户端模型名作探针，只认 exact / pattern 命中，default 回退不算证据），不新增配置面；查不到档位时回退 tier 收到客户端原模型，等同 Default。逐 tier 规则分三类：链头认识绑定模型发原名、不认识跳过；链头之后的回退 tier 档位已知则认识发原名、不认识发规范名，档位未知发客户端原模型；无归属的自定义条目只让认识该模型的 tier 接单。executor 对每个 tier 派生 `tier_body`（shadow copy），用量落账、漂移告警、failover 日志的「→ next」均改用实际值（此前「→ next」按全局顺序索引，绑定重排后会报错下一个 vendor）；回退接单记 INFO。新增 `tests/test_model_level.py`、`TestModelBindFailover` 与用真实 vendor 类和默认映射的 `TestModelBindFailoverRealVendors`，改写 `test_model_catalog.py` 中固化严格链的 5 个用例；独立复审抓出的 4 个问题（自定义条目首个 tier 被静默换成 claude 名、错误自定义名漏给健康 vendor 累计其熔断、链头熔断时回退无日志、Copilot 回退误报漂移）已修并各有回归；隔离实例（mock 上游，映射按用户示例）13 项 e2e 通过，覆盖 429 / 529 / 流式 / 熔断跳过 / 恢复回切 / 全链失败 / 反向回退 / Default 对照。
+
+**后续防范**
+
+改动路由链路语义时，先在 [session-model-bind.md](../arch/session-model-bind.md) §2 与 §6 查该语义是否来自上一轮的显式取舍，取舍反转要同步改文档、注释和固化旧语义的测试。回退行为用「同一故障下 Default 与 Bind 对照」的 mock 复现来验，不只看单边结果。`LEVEL_CANONICAL` 是内置目录的子集，由测试钉住，发版换主推型号时同步更新。涉及 vendor 能力判定（`supports_model`）的路由改动，测试必须用真实 vendor 类而不是 mock：mock 的判定掩盖了「未知名被宽容放行」这类真实 vendor 的行为差异。
+
+**同类问题影响与处理注意事项**
+
+GLM 故障时流量会落到 Claude 订阅，成本与额度外溢是预期行为，靠 INFO 日志与 Sessions 页 Models / Vendors 列观察。CC 的辅助调用（如 haiku 标题探测）同样被改写为绑定模型，回退时随绑定档位走。anthropic→zhipu 方向没有 `VENDOR_TRANSITIONS` 通道（存量问题）：回退后再回 zhipu，历史里的 thinking signature 可能被上游 400，随后落回 anthropic，多一次往返。需要「只用该模型、宁可报错」的严格绑定时，目前没有开关（YAGNI，待有明确需求再加）。默认配置下 zhipu 的 opus 档指向 `glm-5.2`，GLM-5.4 要对应 Opus 必须先在 `model_mapping` 里把该档目标改为 `glm-5.4`，否则档位查不到，回退 tier 收到客户端原模型。
 
 ---
