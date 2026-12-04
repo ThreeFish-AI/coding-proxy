@@ -2,6 +2,16 @@
 
 本文件基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 规范维护，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.6.14](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.14) - 2026-12-04
+
+> 本版主轴：Config 页信息架构重组（Tiers / Model Mapping 并入 Vendors 子页签、一级页签重排为 Vendors › Models › Clients › Sessions › Failover › System、Clients 按客户端分子页签）；Model Bind 下拉按模型版本新旧排序、`bindable_models` 不再「空清单即禁用」；Dashboard 顶栏与 Sessions 表格适配小屏。
+
+- refactor(config): **`bindable_models` 空清单 = 不做定制，不再是「整体关闭」开关**：此前 `session_policies.bindable_models` 为空会让 Model Bind 下拉连同内置 vendor 目录、Pricing 派生条目一起消失（默认 yaml 只能靠 3 条 Claude 占位条目绕开）。现在空清单时下拉照常为「内置目录（按激活 vendor 过滤）∪ Pricing 配价的 native 模型」，该清单只负责定制：同名条目覆盖 label/tiers、`exclude: true` 剔除内置条目、纯自定义条目新增；`PUT /api/session-vendor` 去掉「disabled」分支，默认 yaml 占位条目删除，字段描述与 UI 文案同步；
+- feat(model-bind): **下拉按模型版本新旧排序（越新越靠前）**：新增 `model_version()` 从模型名解析「主.次」版本（兼容 `.`/`-` 分隔：glm-5.3-flash → 5.3、claude-opus-4-8 → 4.8、minimax-m2.7 → 2.7），合成目录全局降序、解析不出版本的排最后；前端 Model Bind 下拉由按 vendor 分 `optgroup` 改为平铺单层列表（分组会打乱全局顺序），vendor 以后缀形式随 label 显示；Pricing 页下线（`online: false`）的模型继续不进下拉；
+- fix(model-bind): **anthropic 出链但 copilot / antigravity 仍在链时，claude-* 条目保留在目录**：此前热切换把 anthropic 移出 tiers 后，已绑 Claude 模型的会话会被误判「不在清单」而丢弃模型覆盖；新增 `_FAMILY_RELAY_VENDORS` 中继判定（归属 vendor 出链、模型家族仍由链上中继 vendor 承接的内置条目照常进目录，`exclude` 对其同样生效），执行器链头跳过出链 vendor、沿用全局顺序；
+- refactor(dashboard): **Config 页信息架构重组**：① `Tiers` 迁入 Vendors 首个子页签；② `Model Mapping` 按 vendor scope 拆到各 vendor 子页签（General 与 Circuit Breaker 之间；作用域 All 的规则每个 vendor 页可见、点名某 vendor 的只在页内可见，底层同一份数据原位编辑，`listBlock` 新增过滤视图模式），在该页新增的规则默认作用域为当前 vendor；③ 一级页签重排为 **Vendors › Models › Clients › Sessions › Failover › System**（`Pricing` → `Models`，`Session Policies` → `Sessions`）；④ Clients 按客户端分子页签（cc / pi / Antigravity Gateway）；URL 体系统一为 `section=<pill>` / `section=vendors.<sub>`（tiers | native_api | vendor）/ `section=clients.<cat>`，移除旧链接兼容层；dirty/error 圆点与保存范围文案按新归属映射；
+- feat(dashboard): **顶栏与 Sessions 表格适配小屏**：「上次刷新」时间移到顶栏中央，Overview / Sessions / Config 与刷新按钮固定靠右；Sessions 分页新增每页行数选择（12 / 24 / 48 / 96，默认 12）；Sessions 列收窄（Session ID / Last Active / Success / Model Bind / Client），Model Bind 与 Client 前移到 Last Active 之后，11 列合计 1070px 小屏免横向滚动（Sessions 列宽改用 `--s-*` 独立 token，与 Config 共用的 `--col-*` 解耦）；
+
 ## [v0.6.13](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.13) - 2026-12-04
 
 > 本版主轴：PI 调用自动跳过 Claude Code 订阅层直接路由 GLM 等第三方；Dashboard 用量统计按客户端类别拆分，PI 会话标签修正；Config 页 Antigravity 并入 Clients、Native API 并入 Vendors 子项。
