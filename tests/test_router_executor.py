@@ -4976,3 +4976,109 @@ class TestModelBindFailoverRealVendors:
             await ex.execute_message(self._body("claude-opus-4-8"), {})
         assert "glm-5.4" in str(err.value)
         assert "客户端/MCP" not in str(err.value)
+
+
+# ── client_category 凭证过滤（PI 跳过 Claude Code 订阅层）──────────────
+
+
+class TestCategoryCredentialFilter:
+    """非 CC 客户端（如 PI）路由时跳过依赖客户端凭证的 tier.
+
+    PI 未登录 Claude Code 订阅，anthropic 透明代理层对其必然 401：
+    路由链应直接跳过该层，避免必败请求污染熔断/限速状态。
+    """
+
+    @staticmethod
+    def _cred_vendor(name: str, cred: bool):
+        vendor = _mock_vendor(name)
+        vendor.requires_client_credentials = cred
+        return vendor
+
+    @staticmethod
+    def _tiers() -> list[VendorTier]:
+        cred_v = TestCategoryCredentialFilter._cred_vendor("anthropic", True)
+        zhipu = TestCategoryCredentialFilter._cred_vendor("zhipu", False)
+        kimi = TestCategoryCredentialFilter._cred_vendor("kimi", False)
+        return [_make_tier(cred_v), _make_tier(zhipu), _make_tier(kimi)]
+
+    def test_pi_skips_credential_tier(self):
+        """client_category='pi'：anthropic 层被剔除，zhipu 提升为链头."""
+        executor = _executor(tiers=self._tiers())
+        effective = executor._resolve_effective_tiers("sess-x", client_category="pi")
+        assert [t.name for t in effective] == ["zhipu", "kimi"]
+
+    def test_cc_keeps_all_tiers(self):
+        """client_category='cc'：默认类别不过滤，保持全局顺序."""
+        executor = _executor(tiers=self._tiers())
+        effective = executor._resolve_effective_tiers("sess-x", client_category="cc")
+        assert [t.name for t in effective] == ["anthropic", "zhipu", "kimi"]
+
+    def test_all_credential_tiers_fallback_unfiltered(self):
+        """全部 tier 都依赖客户端凭证时保底不过滤（避免空链）."""
+        tiers = [
+            _make_tier(self._cred_vendor("anthropic", True)),
+            _make_tier(self._cred_vendor("native-anthropic", True)),
+        ]
+        executor = _executor(tiers=tiers)
+        effective = executor._resolve_effective_tiers("sess-x", client_category="pi")
+        assert [t.name for t in effective] == ["anthropic", "native-anthropic"]
+
+    def test_policy_head_also_filtered_for_pi(self):
+        """Session Policy 点名的链头同样接受凭证过滤（其余 tier 仍按原语义追加在末尾）."""
+        resolver = SessionPolicyResolver()
+        resolver.upsert("sess-pi", ["anthropic", "zhipu"])
+        executor = _executor(tiers=self._tiers(), session_policy_resolver=resolver)
+        effective = executor._resolve_effective_tiers("sess-pi", client_category="pi")
+        assert [t.name for t in effective] == ["zhipu", "kimi"]
+
+    def test_category_policy_matches_by_category(self):
+        """match.client_category 策略按类别命中：pi 命中、cc 不命中."""
+        from coding.proxy.config.session_policy import (
+            SessionPolicy,
+            SessionPolicyMatch,
+        )
+
+        policy = SessionPolicy(
+            name="pi-direct",
+            match=SessionPolicyMatch(client_category="pi"),
+            tiers=["zhipu"],
+        )
+        resolver = SessionPolicyResolver([policy])
+        assert resolver.resolve("any-key", "pi") is policy
+        assert resolver.resolve("any-key", "cc") is None
+
+    @staticmethod
+    def _pi_body() -> dict:
+        return {
+            "model": "claude-sonnet-4-6",
+            "max_tokens": 16,
+            "messages": [{"role": "user", "content": "hi"}],
+        }
+
+    @pytest.mark.asyncio
+    async def test_execute_message_pi_ua_routes_to_zhipu(self):
+        """端到端：PI UA（pi/ 前缀）请求直接路由到 zhipu，不碰 anthropic 层."""
+        cred_v = self._cred_vendor("anthropic", True)
+        zhipu = self._cred_vendor("zhipu", False)
+        executor = _executor(
+            [_make_tier(cred_v), _make_tier(zhipu)],
+        )
+        headers = {"User-Agent": "pi/1.0.0", "x-api-key": "sk-test"}
+        resp = await executor.execute_message(self._pi_body(), headers)
+        assert resp.status_code == 200
+        cred_v.send_message.assert_not_called()
+        zhipu.send_message.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_execute_message_cc_ua_still_uses_anthropic_first(self):
+        """端到端：Claude Code UA 请求仍以 anthropic 层为链头（行为不回归）."""
+        cred_v = self._cred_vendor("anthropic", True)
+        zhipu = self._cred_vendor("zhipu", False)
+        executor = _executor(
+            [_make_tier(cred_v), _make_tier(zhipu)],
+        )
+        headers = {"User-Agent": "claude-cli/2.0.0", "authorization": "Bearer x"}
+        resp = await executor.execute_message(self._pi_body(), headers)
+        assert resp.status_code == 200
+        cred_v.send_message.assert_called_once()
+        zhipu.send_message.assert_not_called()

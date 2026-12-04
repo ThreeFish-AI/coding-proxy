@@ -107,6 +107,7 @@
   }
   function pillOf(path) {
     var head = String(path || '').split('.')[0];
+    if (head === 'antigravity_gateway') return 'clients';  // Antigravity 配置节并入 Clients pill 展示
     return EDITABLE.indexOf(head) >= 0 ? head : 'system';
   }
 
@@ -303,7 +304,7 @@
   var TOKEN_KEY = 'coding-proxy.admin-token';
   var PILLS = [
     ['vendors', 'Vendors'], ['tiers', 'Tiers'], ['failover', 'Failover'], ['model_mapping', 'Model Mapping'],
-    ['pricing', 'Pricing'], ['native_api', 'Native API'], ['session_policies', 'Session Policies'], ['antigravity_gateway', 'Antigravity'], ['clients', 'Clients'], ['system', 'System'],
+    ['pricing', 'Pricing'], ['native_api', 'Native API'], ['session_policies', 'Session Policies'], ['clients', 'Clients'], ['system', 'System'],
   ];
   var MODE_TEXT = {
     store: '配置存储正常（config.db）',
@@ -573,6 +574,7 @@
     try {
       var parts = (new URL(window.location.href).searchParams.get('section') || '').split('.');
       if (PILLS.some(function (p) { return p[0] === parts[0]; })) S.pill = parts[0];
+      else if (parts[0] === 'antigravity_gateway') S.pill = 'clients';  // 旧深链接兼容：Antigravity 已并入 Clients
       if (parts[0] === 'vendors' && parts[1]) S.vendor = parts[1];
     } catch (e) { /* ignore */ }
   }
@@ -1274,7 +1276,7 @@
         { label: 'Tiers', w: '--col-list', text: function (r) { return r.tiers || []; } },
         { label: 'Model', w: '--col-model', mono: true, text: function (r) { return r.model || '–'; } },
       ],
-      fields: function (i) { return itemFields(parts.concat(['policies']), i, ['name', 'match.session_keys', 'tiers', 'model']); },
+      fields: function (i) { return itemFields(parts.concat(['policies']), i, ['name', 'match.session_keys', 'match.client_category', 'tiers', 'model']); },
       blank: function () { return { name: '', match: { session_keys: [] }, tiers: [], model: null }; },
     }));
     body.appendChild(listBlock({
@@ -1375,6 +1377,8 @@
       Object.keys(c.artifacts || {}).forEach(function (k) { card.appendChild(clientCodeBlock(k, c.artifacts[k])); });
       body.appendChild(card);
     });
+    // Antigravity 网关配置归属 Clients：它本质上也是一种客户端接入方式（antigravity 客户端 → 本代理网关）
+    RENDER.antigravity_gateway(body);
   };
 
   RENDER.system = function (body) {
@@ -1443,6 +1447,7 @@
     if (bar) fillSaveBar(bar);
   }
   function sectionLabel(s) {
+    if (s === 'antigravity_gateway') return 'Clients › Antigravity Gateway';
     for (var i = 0; i < PILLS.length; i++) if (PILLS[i][0] === s) return PILLS[i][1];
     return s;
   }

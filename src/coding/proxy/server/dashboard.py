@@ -2539,16 +2539,29 @@ function startLimitEdit(btn) {
   });
 }
 
-// ── 按 tiers 顺序排序 vendor 列表 ─────────────────────────
+// ── client_category 维度的 vendor 键与标签 ────────────────
+// 同一 vendor（如 zhipu）可能同时承接 cc 与 pi 流量：Overview 图表按 vendor+category
+// 拆分数据系列（'cc | zhipu' 与 'pi | zhipu' 各自成线）；api 系 vendor 的标签自带前缀，不拆分
+function categoryOfRow(r) { return (r && r.client_category) || 'cc'; }
+function vendorKeyOf(r) { return (r.vendor || '') + '|' + categoryOfRow(r); }
+function vendorPart(key) { return key.slice(0, key.indexOf('|')); }
+function formatVendorKeyLabel(key) {
+  const v = vendorPart(key);
+  if (isApiVendor(v)) return formatVendorLabel(v);
+  return key.slice(key.indexOf('|') + 1) + ' | ' + v;
+}
+
+// ── 按 tiers 顺序排序 vendor 列表（键可含 '|category' 后缀，按 vendor 部分定序）──
 function sortByTierOrder(vendors, tierOrder) {
   if (!tierOrder || !tierOrder.length) return vendors.sort();
   const orderMap = {};
   tierOrder.forEach((name, i) => { orderMap[name] = i; });
   const maxIdx = tierOrder.length;
   return vendors.sort((a, b) => {
-    const ia = orderMap[a] ?? maxIdx;
-    const ib = orderMap[b] ?? maxIdx;
-    return ia !== ib ? ia - ib : a.localeCompare(b);
+    const va = vendorPart(a), vb = vendorPart(b);
+    const ia = orderMap[va] ?? maxIdx;
+    const ib = orderMap[vb] ?? maxIdx;
+    return ia !== ib ? ia - ib : (va.localeCompare(vb) || a.localeCompare(b));
   });
 }
 
@@ -2557,8 +2570,8 @@ function buildTimeline(rows, tierOrder) {
   const vendorDateMap = {};
   const allDates = new Set();
   for (const r of rows) {
-    const v = r.vendor, d = r.date;
-    if (!isValidLabel(v) || !d) continue;
+    const v = vendorKeyOf(r), d = r.date;
+    if (!isValidLabel(vendorPart(v)) || !d) continue;
     if (!vendorDateMap[v]) vendorDateMap[v] = {};
     vendorDateMap[v][d] = (vendorDateMap[v][d] || 0) + (r.total_requests || 0);
     allDates.add(d);
@@ -2576,7 +2589,7 @@ function buildTimeline(rows, tierOrder) {
     const color = VENDOR_COLORS[i % VENDOR_COLORS.length];
     return {
       ...COMMON_LINE_DATASET,
-      label: formatVendorLabel(v),
+      label: formatVendorKeyLabel(v),
       data: dates.map(d => vendorDateMap[v][d] || 0),
       borderColor: color,
       backgroundColor: color + '30',
@@ -2624,8 +2637,8 @@ function distLegendPosition(ctx, labels, canvasWidth) {
 function buildVendorDist(rows, tierOrder) {
   const vendorTotals = {};
   for (const r of rows) {
-    const v = r.vendor;
-    if (!isValidLabel(v)) continue;
+    const v = vendorKeyOf(r);
+    if (!isValidLabel(vendorPart(v))) continue;
     vendorTotals[v] = (vendorTotals[v] || 0) + (r.total_requests || 0);
   }
   const labels = sortByTierOrder(Object.keys(vendorTotals), tierOrder);
@@ -2638,7 +2651,7 @@ function buildVendorDist(rows, tierOrder) {
     return;
   }
   const total = data.reduce((s, v) => s + v, 0);
-  const legendLabels = labels.map(formatVendorLabel);
+  const legendLabels = labels.map(formatVendorKeyLabel);
   setChartSummary(ctx.canvas, '供应商请求分布，' + rangeLabel(overviewDays) + '：共 ' + fmtNum(total) + ' 次请求；'
     + legendLabels.map((text, i) => text + ' ' + (total ? Math.round((data[i] / total) * 100) : 0) + '%').join('，'));
   chartVendorDist = new Chart(ctx, {
@@ -2696,8 +2709,8 @@ function buildTokenTimeline(rows, tierOrder) {
   const vendorDateMap = {};
   const allDates = new Set();
   for (const r of rows) {
-    const v = r.vendor, d = r.date;
-    if (!isValidLabel(v) || !d) continue;
+    const v = vendorKeyOf(r), d = r.date;
+    if (!isValidLabel(vendorPart(v)) || !d) continue;
     if (!vendorDateMap[v]) vendorDateMap[v] = {};
     const total = (r.total_input || 0) + (r.total_output || 0)
                 + (r.total_cache_creation || 0) + (r.total_cache_read || 0);
@@ -2718,7 +2731,7 @@ function buildTokenTimeline(rows, tierOrder) {
     const color = VENDOR_COLORS[i % VENDOR_COLORS.length];
     return {
       ...COMMON_LINE_DATASET,
-      label: formatVendorLabel(v),
+      label: formatVendorKeyLabel(v),
       data: dates.map(d => vendorDateMap[v][d] || 0),
       borderColor: color,
       backgroundColor: color + '30',
@@ -2757,7 +2770,7 @@ function buildModelTokenTimeline(rows) {
     const v = r.vendor;
     const m = r.model_served;
     if (!isValidLabel(v) || !isValidLabel(m)) continue;
-    const key = formatVendorLabel(v) + ' / ' + m;
+    const key = formatVendorKeyLabel(vendorKeyOf(r)) + ' / ' + m;
     const d = r.date;
     if (!d) continue;
     if (!modelDateMap[key]) modelDateMap[key] = {};
@@ -3019,19 +3032,26 @@ function formatCategories(cats) {
     return '<span class="session-tag">' + escapeHtml(categoryLabel(c.trim())) + '</span>';
   }).join('');
 }
-function formatVendorTags(vendors) {
+// 会话内 vendor 标签：前缀取该会话的 client_categories（pi 会话显示 'pi | zhipu'）；
+// 混合类别或缺失时回退 'cc'；api 系 vendor 标签自带前缀，不受影响
+function sessionVendorLabel(v, cats) {
+  if (isApiVendor(v)) return formatVendorLabel(v);
+  var list = (cats || '').split(',').map(function (c) { return c.trim(); }).filter(Boolean);
+  return (list.length === 1 ? list[0] : 'cc') + ' | ' + v;
+}
+function formatVendorTags(vendors, cats) {
   if (!vendors) return '–';
   var list = vendors.split(',');
   var max = 4;
   var html = list.slice(0, max).map(function(v) {
     var vt = v.trim();
     var name = vendorShortName(vt);
-    var fullLabel = formatVendorLabel(vt);
+    var fullLabel = sessionVendorLabel(vt, cats);
     var cls = isApiVendor(vt) ? 'session-tag' : 'session-tag session-tag-cc';
     return '<span class="' + cls + '" title="' + escapeHtml(fullLabel) + '">' + escapeHtml(name) + '</span>';
   }).join('');
   if (list.length > max) {
-    var fullList = list.map(function(v) { return formatVendorLabel(v.trim()); }).join(', ');
+    var fullList = list.map(function(v) { return sessionVendorLabel(v.trim(), cats); }).join(', ');
     html += '<span class="session-tag" title="' + escapeHtml(fullList) + '">+' + (list.length - max) + '</span>';
   }
   return html;
@@ -3081,7 +3101,7 @@ function renderSessionPage() {
       var binding = sessionBindMap[s.session_key];
       var selectHtml = buildModelSelect(s.session_key, binding, sessionBindableModels);
       var modelsFull = (s.models || '').split(',').map(function(c){return c.trim();});
-      var vendorsFull = (s.vendors || '').split(',').map(function(v){return formatVendorLabel(v.trim());});
+      var vendorsFull = (s.vendors || '').split(',').map(function(v){return sessionVendorLabel(v.trim(), s.client_categories);});
       var sr = s.success_rate != null ? Math.round(s.success_rate) : null;
       var sessionTitle = s.title || '';
       var clientsFull = (s.client_categories || '').split(',').filter(Boolean).map(function(c){return categoryLabel(c.trim());});
@@ -3100,7 +3120,7 @@ function renderSessionPage() {
         '<td style="font-family:JetBrains Mono,monospace">' + fmtNum(s.total_requests) + '</td>' +
         '<td style="font-family:JetBrains Mono,monospace">' + fmtTokens(s.total_tokens) + '</td>' +
         '<td title="' + escapeHtml(modelsFull.join(', ')) + '">' + formatSessionTags(s.models, 3) + '</td>' +
-        '<td title="' + escapeHtml(vendorsFull.join(', ')) + '">' + formatVendorTags(s.vendors) + '</td>' +
+        '<td title="' + escapeHtml(vendorsFull.join(', ')) + '">' + formatVendorTags(s.vendors, s.client_categories) + '</td>' +
         '<td style="font-family:JetBrains Mono,monospace">' + fmtDuration(s.avg_duration_ms) + '</td>' +
         '<td class="cell-success">' + successBarHtml(s.success_rate) + '</td>' +
         '<td class="cell-bind" onclick="event.stopPropagation()">' + selectHtml + '</td>' +

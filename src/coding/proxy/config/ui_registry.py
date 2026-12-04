@@ -574,6 +574,12 @@ REGISTRY += [
         "精确匹配的 session key",
     ),
     _f(
+        "session_policies.policies.*.match.client_category",
+        "Client Cat.",
+        "text",
+        "按客户端类别匹配（cc = Claude Code，pi = PI，api = 原生透传），User-Agent 自动识别",
+    ),
+    _f(
         "session_policies.policies.*.tiers",
         "Tiers",
         "list",
@@ -651,7 +657,6 @@ HIDDEN: frozenset[str] = frozenset(
         "vendors.*.retry",
         "auth.github_client_id",
         "session_policies.policies.*.quota",
-        "session_policies.policies.*.match.client_category",
     }
 )
 

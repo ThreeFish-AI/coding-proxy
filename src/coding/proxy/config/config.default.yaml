@@ -772,6 +772,15 @@ antigravity_gateway:
 #         client_category: "cc"
 #       tiers: ["copilot", "anthropic", "zhipu"]
 #
+# 示例 3：PI 未登录 Claude Code 订阅 —— 直接路由到 GLM Coding Plan 等第三方
+#   （不配置时运行时也会自动跳过依赖客户端凭证的 anthropic 层，见 vendors
+#   requires_client_credentials；显式配置可进一步控制顺序与模型）
+#   session_policies:
+#     - name: "pi-direct-third-party"
+#       match:
+#         client_category: "pi"
+#       tiers: ["zhipu", "kimi", "copilot"]
+#
 # 未配置时（默认），所有 Session 使用全局 tiers 顺序。
 session_policies:
   policies: []

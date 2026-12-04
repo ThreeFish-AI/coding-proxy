@@ -1015,7 +1015,10 @@ class _RouteExecutor:
         return list(policy.tiers or (self._pinned_tier_names(policy.model) or []))
 
     def _resolve_effective_tiers(
-        self, session_key: str, policy: SessionPolicy | None = None
+        self,
+        session_key: str,
+        policy: SessionPolicy | None = None,
+        client_category: str = "cc",
     ) -> list[VendorTier]:
         """根据 Session Policy 解析生效的 tier 顺序.
 
@@ -1026,10 +1029,10 @@ class _RouteExecutor:
         共用同一次解析（避免双重 resolve 的竞态窗口）。
         """
         if policy is None:
-            policy = self._policy_resolver.resolve(session_key)
+            policy = self._policy_resolver.resolve(session_key, client_category)
         head_names = self._head_tier_names(policy)
         if not head_names:
-            return self._tiers
+            return self._filter_tiers_for_category(self._tiers, client_category)
 
         name_to_tier = {t.name: t for t in self._tiers}
         ordered: list[VendorTier] = []
@@ -1043,7 +1046,35 @@ class _RouteExecutor:
             if tier.name not in seen:
                 ordered.append(tier)
                 seen.add(tier.name)
-        return ordered
+        return self._filter_tiers_for_category(ordered, client_category)
+
+    @staticmethod
+    def _filter_tiers_for_category(
+        tiers: list[VendorTier], client_category: str
+    ) -> list[VendorTier]:
+        """按客户端类别过滤依赖客户端凭证的 tier.
+
+        非默认类别（如 PI）的流量不携带 Claude Code OAuth 登录态，转发到
+        透明代理型供应商（anthropic）必然 401：既浪费一次必败请求，又会
+        推高该层熔断/限速状态、拖慢后续故障转移。过滤后保底至少保留一层。
+        """
+        if client_category in ("", "cc"):
+            return tiers
+        filtered = [t for t in tiers if not t.vendor.requires_client_credentials]
+        if not filtered:
+            logger.warning(
+                "client_category=%s: all tiers require client credentials, keep unfiltered",
+                client_category,
+            )
+            return tiers
+        dropped = [t.name for t in tiers if t.vendor.requires_client_credentials]
+        if dropped:
+            logger.info(
+                "client_category=%s: skip credential-dependent tiers %s",
+                client_category,
+                dropped,
+            )
+        return filtered
 
     def _plan_bound_models(
         self,
@@ -1326,7 +1357,9 @@ class _RouteExecutor:
         )
         await self._maybe_write_session_title(canonical_request)
         incompatible_reasons: list[str] = []
-        session_policy = self._policy_resolver.resolve(canonical_request.session_key)
+        session_policy = self._policy_resolver.resolve(
+            canonical_request.session_key, canonical_request.client_category
+        )
         client_model = str(body.get("model", "unknown"))
         bound_model = session_policy.model if session_policy else None
         if bound_model and bound_model != client_model:
@@ -1337,7 +1370,9 @@ class _RouteExecutor:
                 bound_model,
             )
         effective_tiers = self._resolve_effective_tiers(
-            canonical_request.session_key, policy=session_policy
+            canonical_request.session_key,
+            policy=session_policy,
+            client_category=canonical_request.client_category,
         )
         head_names = self._head_tier_names(session_policy)
         tier_models = self._plan_bound_models(
@@ -1537,7 +1572,9 @@ class _RouteExecutor:
         )
         await self._maybe_write_session_title(canonical_request)
         incompatible_reasons: list[str] = []
-        session_policy = self._policy_resolver.resolve(canonical_request.session_key)
+        session_policy = self._policy_resolver.resolve(
+            canonical_request.session_key, canonical_request.client_category
+        )
         client_model = str(body.get("model", "unknown"))
         bound_model = session_policy.model if session_policy else None
         if bound_model and bound_model != client_model:
@@ -1548,7 +1585,9 @@ class _RouteExecutor:
                 bound_model,
             )
         effective_tiers = self._resolve_effective_tiers(
-            canonical_request.session_key, policy=session_policy
+            canonical_request.session_key,
+            policy=session_policy,
+            client_category=canonical_request.client_category,
         )
         head_names = self._head_tier_names(session_policy)
         tier_models = self._plan_bound_models(
