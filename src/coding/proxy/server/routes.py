@@ -483,16 +483,9 @@ def register_session_vendor_routes(app: Any, router: Any) -> None:
                         f"model is offline (pricing online=false): {model}; "
                         "set the pricing row online to re-enable binding"
                     )
-                elif not bindable:
-                    message = (
-                        "model binding is disabled: "
-                        "session_policies.bindable_models is empty or unset in "
-                        "config (empty list disables binding incl. the builtin "
-                        "vendor catalog)"
-                    )
                 else:
                     message = f"unknown model: {model}; bindable: " + ", ".join(
-                        sorted(str(m.get("model", "")) for m in bindable)
+                        str(m.get("model", "")) for m in bindable
                     )
                 return json_error_response(
                     400,

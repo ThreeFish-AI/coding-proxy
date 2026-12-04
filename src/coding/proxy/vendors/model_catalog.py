@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -111,6 +112,13 @@ BUILTIN_CATALOG: dict[str, list[CatalogEntry]] = {
     # 与 anthropic 目录同 model 名，不单列目录避免下拉重复
 }
 
+# 非原生归属 vendor 也能承接的模型家族（目录条目保留的「中继」依据）：
+# anthropic 出链但 copilot / antigravity 仍在链时，claude-* 仍可绑定，
+# 否则热切换会把已绑 claude 模型的会话误判为「不在清单」而丢弃模型覆盖
+_FAMILY_RELAY_VENDORS: dict[str, tuple[str, ...]] = {
+    "anthropic": ("copilot", "antigravity"),
+}
+
 # 各 vendor 原生模型名前缀族（跨系列支持性判定的静态依据）
 NATIVE_MODEL_PREFIXES: dict[str, tuple[str, ...]] = {
     "anthropic": ("claude-",),
@@ -133,6 +141,24 @@ def builtin_entries_for(vendor: str) -> list[CatalogEntry]:
     return list(BUILTIN_CATALOG.get(vendor, ()))
 
 
+def _active_builtin_entries(active: list[str]) -> list[CatalogEntry]:
+    """激活链路对应的内置目录条目（按 vendor 顺序）.
+
+    含「中继」条目：归属 vendor 出链、但其模型家族仍由链上中继 vendor
+    （见 ``_FAMILY_RELAY_VENDORS``）承接时照常进目录——否则热切换会把已绑
+    claude 模型的会话误判为「不在清单」而丢弃模型覆盖；归属 tiers 指向出链
+    vendor 时执行器会跳过它、沿用全局顺序。
+    """
+    out = [e for v in active for e in builtin_entries_for(v)]
+    seen = {e.model for e in out}
+    active_set = set(active)
+    for owner, relays in _FAMILY_RELAY_VENDORS.items():
+        if owner in active_set or not any(r in active_set for r in relays):
+            continue
+        out.extend(e for e in builtin_entries_for(owner) if e.model not in seen)
+    return out
+
+
 def compose_bindable_catalog(
     active_vendor_names: list[str],
     config_entries: list[BindableModel],
@@ -141,8 +167,11 @@ def compose_bindable_catalog(
     """合成可绑定模型清单 = 内置目录（按激活 vendor 过滤）∪ pricing 行 ∪ config 显式条目.
 
     合并规则：
-    - config 清单为空 = 整体关闭模型绑定（含内置目录与 pricing 派生条目，
-      保留「空清单即禁用」的既有语义作为 off 开关）
+    - config 清单为空 = 不做定制，目录仍为「内置目录（按激活 vendor 过滤）
+      ∪ pricing 派生条目」；关闭绑定请用条目的 ``exclude=True`` 逐个剔除，
+      或不激活对应 vendor（不再有「空清单即禁用」的陷阱语义）
+    - 排序：按模型名解析的版本号降序（越新越靠前），同版本保持内置目录
+      / pricing / config 的合成顺序；解析不出版本号的排最后
     - pricing 行仅取 native vendor（``_NATIVE_MAPPER_VENDORS``）且在激活链：
       配价即入目录（派生条目 label = model 名，tiers 归属该 vendor，自动获得
       identity 映射规则），填补内置目录滞后于上游新型号的缺口；按 (vendor,
@@ -154,14 +183,13 @@ def compose_bindable_catalog(
       ``exclude=True`` 时剔除该内置/派生条目（纯自定义条目 exclude 无效，warning）
     - config 纯自定义条目（model 不在内置目录）原样保留：tiers 留空表示
       沿用全局链路顺序（executor 侧只让认识该模型的 tier 接单）
-    - 返回条目含 vendor 字段（内置归属 / pricing 归属或 "custom"），供前端
-      optgroup 分组
+    - 返回条目含 vendor 字段（内置归属 / pricing 归属或 "custom"），前端以后缀
+      形式随 label 显示
     """
-    if not config_entries:
-        return []
     active = [v for v in dict.fromkeys(active_vendor_names) if v]
     active_set = set(active)
-    builtin_models = {e.model for v in active for e in builtin_entries_for(v)}
+    builtin = _active_builtin_entries(active)
+    builtin_models = {e.model for e in builtin}
     # pricing 行登记：下线状态按 model 聚合（任一行下线即下线），派生条目按
     # (vendor, model) 精确匹配、保持配置顺序
     priced_online: dict[str, bool] = {}
@@ -199,17 +227,16 @@ def compose_bindable_catalog(
         )
         return fallback
 
-    for vendor in active:
-        for e in builtin_entries_for(vendor):
-            if e.model in merged:
-                continue
-            merged[e.model] = {
-                "label": _claim_label(e.label, e.model, e.vendor),
-                "model": e.model,
-                "tiers": list(e.tiers),
-                "vendor": e.vendor,
-            }
-            order.append(e.model)
+    for e in builtin:
+        if e.model in merged:
+            continue
+        merged[e.model] = {
+            "label": _claim_label(e.label, e.model, e.vendor),
+            "model": e.model,
+            "tiers": list(e.tiers),
+            "vendor": e.vendor,
+        }
+        order.append(e.model)
 
     for vendor, model in priced_rows:
         if vendor not in _NATIVE_MAPPER_VENDORS or vendor not in active_set:
@@ -253,7 +280,32 @@ def compose_bindable_catalog(
     for entry in catalog:
         if not priced_online.get(str(entry["model"]), True):
             entry["offline"] = True
+
+    # 稳定排序：版本号新的靠前，解析不出版本号的保持原相对顺序排最后
+    def _key(e: dict[str, Any]) -> tuple[int, tuple[int, int]]:
+        v = model_version(str(e["model"]))
+        # tuple 比较不支持 None，用「有无版本」作首位；reverse 后无版本者排最后
+        return (1 if v else 0, v or (0, 0))
+
+    catalog.sort(key=_key, reverse=True)
     return catalog
+
+
+_VERSION_RE = re.compile(r"\d+(?:[.-]\d+)?")
+
+
+def model_version(model: str) -> tuple[int, int] | None:
+    """模型名 → (主版本, 次版本)；解析不到返回 None.
+
+    取模型名中首个版本号，次版本分隔符兼容 ``.`` 与 ``-``：glm-5.3-flash →
+    (5, 3)，claude-opus-4-8 → (4, 8)，claude-sonnet-5-5 → (5, 5)，minimax-m2.7 →
+    (2, 7)。纯单数字名（如 glm-5）次版本计 0。
+    """
+    m = _VERSION_RE.search(model)
+    if not m:
+        return None
+    parts = re.split(r"[.-]", m.group(0))
+    return (int(parts[0]), int(parts[1]) if len(parts) > 1 else 0)
 
 
 def builtin_identity_rules(

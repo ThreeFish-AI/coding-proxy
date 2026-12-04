@@ -596,7 +596,7 @@ REGISTRY += [
         "session_policies.bindable_models",
         "Model List",
         "list_section",
-        "可绑定模型的显式定制层；下拉选项为其与内置 vendor 目录的合成结果",
+        "可绑定模型的显式定制层（可留空）：下拉选项 = 内置目录 ∪ Pricing 配价模型 ∪ 本清单；同名覆盖 label/tiers，Exclude 剔除",
     ),
     _f(
         "session_policies.bindable_models.*.label",

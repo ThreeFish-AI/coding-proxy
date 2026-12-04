@@ -108,7 +108,7 @@
   function pillOf(path) {
     var head = String(path || '').split('.')[0];
     if (head === 'antigravity_gateway') return 'clients';  // Antigravity 配置节并入 Clients pill 展示
-    if (head === 'native_api') return 'vendors';  // Native API 作为 Vendors 的子项展示
+    if (head === 'native_api' || head === 'tiers' || head === 'model_mapping') return 'vendors';  // 均为 Vendors 的子项展示
     return EDITABLE.indexOf(head) >= 0 ? head : 'system';
   }
 
@@ -303,10 +303,14 @@
 
   // ── 状态 ──────────────────────────────────────────────────
   var TOKEN_KEY = 'coding-proxy.admin-token';
+  // 一级页签顺序：Vendors › Models › Clients › Sessions › Failover › System。
+  // tiers 与 model_mapping 不是一级页签：tiers 是 Vendors 的首个子页签，
+  // model_mapping 按 vendor scope 拆到各 vendor 子页签（General 与 Circuit Breaker 之间）
   var PILLS = [
-    ['vendors', 'Vendors'], ['tiers', 'Tiers'], ['failover', 'Failover'], ['model_mapping', 'Model Mapping'],
-    ['pricing', 'Pricing'], ['session_policies', 'Session Policies'], ['clients', 'Clients'], ['system', 'System'],
+    ['vendors', 'Vendors'], ['pricing', 'Models'], ['clients', 'Clients'], ['session_policies', 'Sessions'],
+    ['failover', 'Failover'], ['system', 'System'],
   ];
+  var TIERS_SUB = 'tiers';  // Vendors 下的 Tiers 子页签键（与 vendor 名同域，vendor 名不会叫 tiers）
   var MODE_TEXT = {
     store: '配置存储正常（config.db）',
     defaults: '尚未初始化配置存储，当前使用包内默认值',
@@ -315,7 +319,7 @@
   };
   var S = {
     root: null, token: null, view: null, base: {}, work: {}, ops: {}, errors: [], notice: null,
-    pill: 'vendors', vendor: null, expanded: {}, loaded: false, saving: false, readonly: false,
+    pill: 'vendors', vendor: null, client: null, expanded: {}, loaded: false, saving: false, readonly: false,
     specs: [], specMap: {}, schema: { fields: {}, groups: {} },
     retryOnly: null, fatalText: null,
     confirming: false, focus: null, focusTo: null, focusRemap: null, newRow: null, undo: null, live: null,
@@ -555,6 +559,14 @@
     if (!isDirty()) { run(); return; }
     askConfirm({ title: '锁定并丢弃修改？', body: '锁定会丢弃全部未保存的修改，已保存的配置不受影响。', confirmText: '丢弃并锁定', danger: true }, run);
   }
+  // Clients 页内子页签：每个客户端（+ Antigravity Gateway）独立展示
+  function goClient(cat) {
+    S.pill = 'clients';
+    S.client = cat;
+    syncUrl();
+    S.focusTo = function () { return S.root.querySelector('.cfg-subpills .range-btn[data-vendor="' + cat + '"]'); };
+    rerender();
+  }
   function goPill(name, vendor) {
     S.pill = name;
     if (vendor) S.vendor = vendor;
@@ -564,22 +576,27 @@
     S.focusTo = function () { return S.root.querySelector(sel); };
     rerender();
   }
+  // URL 体系（唯一入口，无旧链接兼容层）：
+  //   ?tab=config&section=<pill>            一级页签：vendors | pricing | clients | session_policies | failover | system
+  //   ?tab=config&section=vendors.<sub>     Vendors 子页签：tiers | native_api | <vendor 名>
+  //   ?tab=config&section=clients.<cat>     Clients 子页签：<client category> | antigravity_gateway
   function syncUrl() {
     try {
       var url = new URL(window.location.href);
-      url.searchParams.set('section', S.pill === 'vendors' && S.vendor
-        ? (S.vendor === 'native_api' ? 'native_api' : 'vendors.' + S.vendor)
-        : S.pill);
+      var sec = S.pill;
+      if (S.pill === 'vendors' && S.vendor) sec = 'vendors.' + S.vendor;
+      else if (S.pill === 'clients' && S.client) sec = 'clients.' + S.client;
+      url.searchParams.set('section', sec);
       window.history.replaceState(window.history.state, '', url);
     } catch (e) { /* ignore */ }
   }
   function readUrlSection() {
     try {
       var parts = (new URL(window.location.href).searchParams.get('section') || '').split('.');
-      if (PILLS.some(function (p) { return p[0] === parts[0]; })) S.pill = parts[0];
-      else if (parts[0] === 'antigravity_gateway') S.pill = 'clients';  // 旧深链接兼容：Antigravity 已并入 Clients
-      else if (parts[0] === 'native_api') { S.pill = 'vendors'; S.vendor = 'native_api'; }  // 旧深链接兼容：Native API 已并入 Vendors
-      if (parts[0] === 'vendors' && parts[1]) S.vendor = parts[1];
+      if (!PILLS.some(function (p) { return p[0] === parts[0]; })) return;  // 未知 section 走默认页签
+      S.pill = parts[0];
+      if (parts[1] && parts[0] === 'vendors') S.vendor = parts[1];
+      if (parts[1] && parts[0] === 'clients') S.client = parts[1];
     } catch (e) { /* ignore */ }
   }
   function banner(kind, text, extra) {
@@ -906,22 +923,38 @@
   }
   // o.deletable(item, i)：行级移除开关（返回 false 不出「移除」）；o.rowActions(item, i)：行内额外按钮
   function listBlock(o) {
-    var arr = function () { var a = getIn(S.work, o.parts); return Array.isArray(a) ? a : []; };
-    var setArr = function (a, open) { setIn(S.work, o.parts, a); S.expanded[o.key] = open; changed(); rerender(); };
+    // o.filter：按条目过滤的视图（如 Model Mapping 按 vendor scope 拆分）。列表操作的是
+    // 过滤后的子集；写回时按原子集下标「原位回填」（新增条目追加到真实数组末尾），
+    // 绑定路径（prefix.真实下标）与全量视图一致，保存/diff 无感知
+    var real = function () { var a = getIn(S.work, o.parts); return Array.isArray(a) ? a : []; };
+    var slotsOf = function (a) { return a.map(function (_, i) { return i; }).filter(function (i) { return !o.filter || o.filter(a[i]); }); };
+    var slots = slotsOf(real());
+    var ri = function (i) { return o.filter ? slots[i] : i; };
+    var arr = function () { var a = real(); return o.filter ? slots.map(function (k) { return a[k]; }) : a; };
+    var setArr = function (a, open) {
+      if (!o.filter) { setIn(S.work, o.parts, a); }
+      else {
+        var full = real(), keep = full.filter(function (_, i) { return slots.indexOf(i) < 0; });
+        slots.forEach(function (slot, k) { keep[slot] = a[k]; });
+        setIn(S.work, o.parts, keep.concat(a.slice(slots.length)));
+      }
+      S.expanded[o.key] = open; changed(); rerender();
+    };
     var prefix = o.parts.join('.');
+    var pathOf = function (i) { return prefix + '.' + ri(i); };
     var canDelete = o.deletable || function () { return true; };
     var cols = (o.ordered ? [{ label: 'Order', w: '--col-order' }] : []).concat(o.cols, [{ label: 'Actions', w: '--col-actions' }]);
     var move = function (from, to) {
       var a = arr().slice(), item = a.splice(from, 1)[0];
       a.splice(to, 0, item);
-      S.focusRemap = { from: prefix + '.' + from, to: prefix + '.' + to };
+      S.focusRemap = { from: pathOf(from), to: pathOf(to) };
       S.undo = null; // 撤销按下标插回，行序变了就不再是原位
       setArr(a, movedOpenIndex(S.expanded[o.key], from, to));
     };
     // 移除一行：不弹确认，保存栏给单级「撤销」（插回原位，不影响其后的其它编辑）
     var removeRow = function (i) {
       var a = arr().slice(), item = a.splice(i, 1)[0];
-      S.undo = { kind: 'row', section: o.parts[0], key: o.key, label: '已移除 ' + o.title + ' 的「' + rowName(o, item) + '」', parts: o.parts, index: i, item: clone(item) };
+      S.undo = { kind: 'row', section: o.parts[0], key: o.key, label: '已移除 ' + o.title + ' 的「' + rowName(o, item) + '」', parts: o.parts, index: ri(i), item: clone(item) };  // 撤销按真实下标插回原位
       S.focusTo = function () {
         var wrap = S.root.querySelector('.ft-table-wrap[data-path="' + prefix + '"]');
         var rs = wrap.querySelectorAll('.cfg-list-row');
@@ -938,16 +971,16 @@
     arr().forEach(function (item, i) {
       var open = S.expanded[o.key] === i;
       var cells = o.cols.map(function (c) { return cell(c.text(item), c.mono ? 'cfg-mono' : ''); });
-      var refresh = function () { var it = arr()[i]; o.cols.forEach(function (c, k) { cells[k].textContent = fmtVal(c.text(it)); }); };
+      var refresh = function () { var it = real()[ri(i)]; o.cols.forEach(function (c, k) { cells[k].textContent = fmtVal(c.text(it)); }); };
       var toggle = function () { if (window.getSelection && String(window.getSelection())) return; S.expanded[o.key] = open ? null : i; rerender(); };
-      rows.push(h('tr', { class: 'cfg-list-row' + (open ? ' cfg-row-open' : ''), 'data-path': prefix + '.' + i, onclick: toggle },
+      rows.push(h('tr', { class: 'cfg-list-row' + (open ? ' cfg-row-open' : ''), 'data-path': pathOf(i), onclick: toggle },
         (o.ordered ? [orderCell(arr(), i, move)] : []).concat(cells, [h('td', { class: 'cfg-cell-actions' }, [
           btn(open ? '收起' : '编辑', function (e) { e.stopPropagation(); toggle(); }, 'cfg-btn-sm', { 'aria-expanded': open ? 'true' : 'false' }),
         ].concat(o.rowActions ? (o.rowActions(item, i) || []) : [], [
           S.readonly || !canDelete(item, i) ? null : btn('移除', function (e) { e.stopPropagation(); removeRow(i); }, 'cfg-btn-sm cfg-btn-danger'),
         ])), h('td')])));
       if (!open) return;
-      var fields = o.fields(i).map(function (f) {
+      var fields = o.fields(ri(i)).map(function (f) {
         var b = f.bind, set = b.set;
         b.set = function (v) { set(v); refresh(); };
         return f.row ? f.row(b) : field(f.spec, b);
@@ -959,10 +992,11 @@
       var a = arr().slice(); a.push(o.blank());
       S.undo = null;
       var at = a.length - 1;
-      S.newRow = prefix + '.' + at;
+      // 过滤视图的新行追加到真实数组末尾（见 setArr），下标 = 当前真实长度
+      S.newRow = prefix + '.' + (o.filter ? real().length : at);
       // 落点限定在「新行自己的展开表单」：别的行可能也处于展开状态
       S.focusTo = function () {
-        var row = S.root.querySelector('.cfg-list-row[data-path="' + prefix + '.' + at + '"]');
+        var row = S.root.querySelector('.cfg-list-row[data-path="' + S.newRow + '"]');
         var detail = row && row.nextElementSibling;
         return detail ? detail.querySelector('.cfg-control input, .cfg-control select') : null;
       };
@@ -982,12 +1016,24 @@
   // ── Sections ──────────────────────────────────────────────
   var RENDER = {};
   function vendorDirty(t) {
+    if (t === TIERS_SUB) {
+      return dirtySections(S.base, S.work).indexOf('tiers') >= 0 || activeOps(S.ops).some(function (k) { return k.indexOf('tiers.') === 0; });
+    }
     if (t === 'native_api') {
       return dirtySections(S.base, S.work).indexOf('native_api') >= 0
         || activeOps(S.ops).some(function (k) { return k.split('.')[0] === 'native_api'; });
     }
     var p = 'vendors.' + t + '.';
-    return !deepEqual(findVendor(S.base.vendors, t), findVendor(S.work.vendors, t)) || activeOps(S.ops).some(function (k) { return k.indexOf(p) === 0; });
+    if (!deepEqual(findVendor(S.base.vendors, t), findVendor(S.work.vendors, t)) || activeOps(S.ops).some(function (k) { return k.indexOf(p) === 0; })) return true;
+    return mappingDirtyFor(t);
+  }
+  // Model Mapping 按 vendor scope 拆到各 vendor 子页签：全局规则（vendors 为空）与点名本 vendor 的规则归本页
+  function mappingScope(item) { return Array.isArray(item.vendors) && item.vendors.length ? item.vendors : null; }
+  function mappingShownIn(item, t) { var sc = mappingScope(item); return !sc || sc.indexOf(t) >= 0; }
+  function mappingDirtyFor(t) {
+    if (activeOps(S.ops).some(function (k) { return k.indexOf('model_mapping.') === 0; })) return true;
+    var shown = function (l) { return (l || []).filter(function (m) { return mappingShownIn(m, t); }); };
+    return !deepEqual(shown(S.work.model_mapping), shown(S.base.model_mapping));
   }
   function errorAt(prefix) {
     return S.errors.some(function (e) { var p = locToPath(e.loc); return p === prefix || p.indexOf(prefix + '.') === 0; });
@@ -996,18 +1042,23 @@
     var present = vendorMap(S.work.vendors);
     var types = (S.work.vendors || []).map(function (v) { return v.vendor; });
     vendorTypes().forEach(function (t) { if (types.indexOf(t) < 0) types.push(t); });
-    if (types.indexOf(S.vendor) < 0 && S.vendor !== 'native_api') S.vendor = types[0];
+    if (types.indexOf(S.vendor) < 0 && S.vendor !== 'native_api' && S.vendor !== TIERS_SUB) S.vendor = types[0];
     var nativeCls = 'range-btn' + (S.vendor === 'native_api' ? ' active' : '') + (vendorDirty('native_api') ? ' cfg-has-dot' : '') + (errorAt('native_api') ? ' cfg-has-err' : '');
-    body.appendChild(h('div', { class: 'cfg-subpills', role: 'group', 'aria-label': 'Vendors' }, types.map(function (t) {
+    var tiersCls = 'range-btn' + (S.vendor === TIERS_SUB ? ' active' : '') + (dirtySections(S.base, S.work).indexOf('tiers') >= 0 || activeOps(S.ops).some(function (k) { return k.indexOf('tiers.') === 0; }) ? ' cfg-has-dot' : '') + (errorAt('tiers') ? ' cfg-has-err' : '');
+    body.appendChild(h('div', { class: 'cfg-subpills', role: 'group', 'aria-label': 'Vendors' }, [
+      h('button', { type: 'button', class: tiersCls, text: 'Tiers', 'data-vendor': TIERS_SUB, 'aria-current': S.vendor === TIERS_SUB ? 'true' : null,
+        title: '链路优先级顺序：勾选参与路由的 vendor 并拖动排序', onclick: function () { goPill('vendors', TIERS_SUB); } }),
+    ].concat(types.map(function (t) {
       var v = present[t];
       var cls = 'range-btn' + (S.vendor === t ? ' active' : '') + (!v || v.enabled === false ? ' cfg-muted' : '') +
         (vendorDirty(t) ? ' cfg-has-dot' : '') + (errorAt('vendors.' + t) ? ' cfg-has-err' : '');
       return h('button', { type: 'button', class: cls, text: t, 'data-vendor': t, 'aria-current': S.vendor === t ? 'true' : null, onclick: function () { goPill('vendors', t); } });
-    }).concat([
+    })).concat([
       h('span', { class: 'cfg-spacer' }),
       h('button', { type: 'button', class: nativeCls, text: 'Native API', 'data-vendor': 'native_api', 'aria-current': S.vendor === 'native_api' ? 'true' : null, onclick: function () { goPill('vendors', 'native_api'); } }),
       resetBtn('vendors'),
     ])));
+    if (S.vendor === TIERS_SUB) { RENDER.tiers(body); return; }
     if (S.vendor === 'native_api') { RENDER.native_api(body); return; }
     var t = S.vendor, vendor = present[t];
     if (!vendor) {
@@ -1032,7 +1083,13 @@
       var rel = sp.path.slice('vendors.*.'.length).split('.');
       return bindObj(container, baseC, rel, 'vendors.' + t + '.' + rel.join('.'), sp.path);
     };
+    // Model Mapping 按 vendor scope 拆分：放在 General 与 Circuit Breaker 之间
+    var cb = groups.indexOf('Circuit Breaker');
+    if (cb < 0) cb = groups.indexOf('General') + 1;
+    if (cb < 0) cb = 0;
+    groups.splice(cb, 0, '__model_mapping__');
     groups.forEach(function (g) {
+      if (g === '__model_mapping__') { body.appendChild(mappingBlock(t)); return; }
       var rows = [], gate = byName[g].filter(function (sp) { return sp.widget === 'optional_group'; })[0];
       var on = !gate || vb(gate).get() !== null && vb(gate).get() !== undefined;
       byName[g].forEach(function (sp) {
@@ -1159,10 +1216,10 @@
     })));
   };
 
-  RENDER.model_mapping = function (body) {
-    body.appendChild(listBlock({
-      key: 'model_mapping', parts: ['model_mapping'], specPath: 'model_mapping', title: 'Model Mapping', ordered: true,
-      actions: [resetBtn('model_mapping')],
+  function mappingBlock(vendor) {
+    // vendor 为 null = 全量；否则只显示全局规则 + 点名该 vendor 的规则（原位回填，见 listBlock o.filter）
+    var o = {
+      key: vendor ? 'model_mapping@' + vendor : 'model_mapping', parts: ['model_mapping'], specPath: 'model_mapping', title: 'Model Mapping', ordered: true,
       cols: [
         { label: 'Pattern', w: '--col-pattern', mono: true, text: function (r) { return r.pattern; } },
         { label: 'Target', w: '--col-target', text: function (r) { return r.target; } },
@@ -1170,9 +1227,15 @@
         { label: 'Vendor Scope', w: '--col-list', text: function (r) { return r.vendors && r.vendors.length ? r.vendors : 'All'; } },
       ],
       fields: function (i) { return itemFields(['model_mapping'], i, ['pattern', 'target', 'is_regex', 'vendors']); },
-      blank: function () { return { pattern: '', target: '', is_regex: false, vendors: [] }; },
-    }));
-  };
+      blank: function () { return { pattern: '', target: '', is_regex: false, vendors: vendor ? [vendor] : [] }; },
+    };
+    if (vendor) {
+      o.filter = function (r) { return mappingShownIn(r, vendor); };
+      o.before = [h('p', { class: 'cfg-note', text: '只列作用域为 All 或点名 ' + vendor + ' 的规则（与全局 Model Mapping 同一份数据，原位编辑）；新规则默认作用域为 ' + vendor + '。' })];
+    }
+    return listBlock(o);
+  }
+
 
   RENDER.pricing = function (body) {
     var fresh = pricingMergeRows(S.view.overridden, S.base.pricing, S.work.pricing, S.view.defaults.pricing);
@@ -1385,14 +1448,25 @@
       body.appendChild(banner('err', clientsState.error));
       return;
     }
-    clientsState.clients.forEach(function (c) {
-      var card = h('div', { class: 'cfg-client-card' }, [sectionHead(c.label, null, [piStateBadge(c.file_state), clientSetupBtn(c), h('a', { class: 'cfg-client-docs', href: c.docs_url, target: '_blank', rel: 'noreferrer', text: '文档 ↗' })])]);
-      card.appendChild(h('p', { class: 'cfg-note', text: '会话归因: ' + c.session_attribution }));
-      Object.keys(c.artifacts || {}).forEach(function (k) { card.appendChild(clientCodeBlock(k, c.artifacts[k])); });
-      body.appendChild(card);
-    });
-    // Antigravity 网关配置归属 Clients：它本质上也是一种客户端接入方式（antigravity 客户端 → 本代理网关）
-    RENDER.antigravity_gateway(body);
+    // 每个客户端一个子页签；Antigravity 网关配置归属 Clients：它本质上也是一种客户端接入方式（antigravity 客户端 → 本代理网关）
+    var cats = clientsState.clients.map(function (c) { return c.category; });
+    cats.push('antigravity_gateway');
+    if (cats.indexOf(S.client) < 0) S.client = cats[0];
+    var labels = { antigravity_gateway: 'Antigravity Gateway' };
+    clientsState.clients.forEach(function (c) { labels[c.category] = c.label; });
+    body.appendChild(h('div', { class: 'cfg-subpills', role: 'group', 'aria-label': 'Clients' }, cats.map(function (t) {
+      return h('button', {
+        type: 'button', class: 'range-btn' + (S.client === t ? ' active' : ''), text: labels[t], 'data-vendor': t,
+        'aria-current': S.client === t ? 'true' : null, onclick: function () { goClient(t); },
+      });
+    })));
+    if (S.client === 'antigravity_gateway') { RENDER.antigravity_gateway(body); return; }
+    var c = clientsState.clients.filter(function (x) { return x.category === S.client; })[0];
+    if (!c) return;
+    var card = h('div', { class: 'cfg-client-card' }, [sectionHead(c.label, null, [piStateBadge(c.file_state), clientSetupBtn(c), h('a', { class: 'cfg-client-docs', href: c.docs_url, target: '_blank', rel: 'noreferrer', text: '文档 ↗' })])]);
+    card.appendChild(h('p', { class: 'cfg-note', text: '会话归因: ' + c.session_attribution }));
+    Object.keys(c.artifacts || {}).forEach(function (k) { card.appendChild(clientCodeBlock(k, c.artifacts[k])); });
+    body.appendChild(card);
   };
 
   RENDER.system = function (body) {
@@ -1463,12 +1537,19 @@
   function sectionLabel(s) {
     if (s === 'antigravity_gateway') return 'Clients › Antigravity Gateway';
     if (s === 'native_api') return 'Vendors › Native API';
+    if (s === 'tiers') return 'Vendors › Tiers';
+    if (s === 'model_mapping') return 'Vendors › Model Mapping';
     for (var i = 0; i < PILLS.length; i++) if (PILLS[i][0] === s) return PILLS[i][1];
     return s;
   }
   // 待保存范围的可读名称：vendors 细到具体 vendor，其余用 pill 名
   function scopeText() {
     return affectedSections().map(function (s) {
+      if (s === 'model_mapping') {  // 拆到各 vendor 子页签：点名涉及的 vendor（全部 vendor 都涉及 = All）
+        var vs = vendorTypes().filter(function (t) { return mappingDirtyFor(t); });
+        var who = vs.length === vendorTypes().length ? 'All' : vs.slice(0, 3).join('、') + (vs.length > 3 ? ' 等' : '');
+        return 'Vendors › Model Mapping' + (who ? '（' + who + '）' : '');
+      }
       if (s !== 'vendors') return sectionLabel(s);
       var seen = {};
       var vs = (S.base.vendors || []).concat(S.work.vendors || []).map(function (v) { return v.vendor; })
@@ -1539,7 +1620,8 @@
       if (typeof S.expanded[u.key] === 'number' && S.expanded[u.key] >= u.index) S.expanded[u.key] += 1; // 展开行跟着后移
       S.focusTo = function () {
         var rs = S.root.querySelectorAll('.ft-table-wrap[data-path="' + u.parts.join('.') + '"] .cfg-list-row');
-        return rs[u.index] ? rs[u.index].querySelector('.cfg-btn-sm') : false;
+        var r = rs[Math.min(u.index, rs.length - 1)];
+      return r ? r.querySelector('.cfg-btn-sm') : false;
       };
     } else if (u.kind === 'fn') {
       u.run();

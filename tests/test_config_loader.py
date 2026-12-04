@@ -585,8 +585,8 @@ class TestDefaultConfigAvailability:
             "而非 Pydantic 的旧格式默认值"
         )
 
-    def test_bindable_models_from_default_yaml(self, monkeypatch):
-        """bindable_models 默认清单来自 config.default.yaml（键名失配静默为空的守护）."""
+    def test_bindable_models_default_is_empty_customization(self, monkeypatch):
+        """bindable_models 默认为空定制层：下拉由内置目录 ∪ pricing 合成，不靠 yaml 占位条目."""
         import tempfile
 
         empty_dir = tempfile.mkdtemp()
@@ -594,9 +594,4 @@ class TestDefaultConfigAvailability:
         monkeypatch.setenv("HOME", "/nonexistent")
 
         cfg = load_config()
-        models = [(b.label, b.model) for b in cfg.session_policies.bindable_models]
-        assert models, "bindable_models 应来自 default yaml 而非空清单"
-        models_only = [m for _, m in models]
-        assert "claude-opus-4-6" in models_only
-        assert "claude-sonnet-4-6" in models_only
-        assert "claude-haiku-4-5" in models_only
+        assert cfg.session_policies.bindable_models == []

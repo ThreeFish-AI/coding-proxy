@@ -20,6 +20,7 @@ from coding.proxy.vendors.model_catalog import (
     builtin_entries_for,
     builtin_identity_rules,
     compose_bindable_catalog,
+    model_version,
 )
 from coding.proxy.vendors.zhipu import ZhipuVendor
 
@@ -31,9 +32,12 @@ def _cfg(label: str, model: str, tiers: list[str] | None = None, **kw) -> Bindab
 
 
 class TestComposeCatalog:
-    def test_empty_config_disables_binding(self):
-        """config 清单为空 = 整体关闭（含内置目录），保留 off 开关语义."""
-        assert compose_bindable_catalog(["zhipu", "anthropic"], []) == []
+    def test_empty_config_means_no_customization(self):
+        """config 清单为空 = 不做定制：内置目录 ∪ pricing 照常进下拉（不再「空即关闭」）."""
+        cat = compose_bindable_catalog(["zhipu", "anthropic"], [])
+        models = {e["model"] for e in cat}
+        assert "glm-5.4" in models and "claude-opus-4-8" in models
+        assert all(e["vendor"] != "custom" for e in cat)
 
     def test_builtin_filtered_by_active_vendors(self):
         cat = compose_bindable_catalog(["zhipu"], [_cfg("A", "glm-5.3")])
@@ -60,6 +64,22 @@ class TestComposeCatalog:
             ["zhipu"], [_cfg("X", "glm-4.5-air", exclude=True)]
         )
         assert all(e["model"] != "glm-4.5-air" for e in cat)
+
+    def test_builtin_kept_via_relay_vendor_when_owner_leaves_chain(self):
+        """anthropic 出链但 copilot 仍在链：claude-* 仍可绑（热切换不丢已绑模型覆盖）."""
+        cat = compose_bindable_catalog(["zhipu", "copilot"], [])
+        models = {e["model"] for e in cat}
+        assert "claude-opus-4-8" in models
+        opus = next(e for e in cat if e["model"] == "claude-opus-4-8")
+        assert opus["vendor"] == "anthropic"
+        # anthropic 与中继 vendor 都出链 → 不再进目录
+        cat2 = compose_bindable_catalog(["zhipu"], [])
+        assert all(not e["model"].startswith("claude-") for e in cat2)
+        # 中继保留的条目同样可被 exclude 剔除（不算「非内置」而告警失效）
+        cat3 = compose_bindable_catalog(
+            ["zhipu", "copilot"], [_cfg("X", "claude-opus-4-8", exclude=True)]
+        )
+        assert all(e["model"] != "claude-opus-4-8" for e in cat3)
 
     def test_custom_entry_kept_with_vendor_custom(self):
         cat = compose_bindable_catalog(["zhipu"], [_cfg("Opus", "claude-opus-4.6")])
@@ -195,11 +215,26 @@ class TestPricingDerivedCatalog:
         )
         assert next(e for e in cat if e["model"] == "glm-5.5")["offline"] is True
 
-    def test_empty_config_disables_binding_even_with_pricing(self):
-        """bindable_models 空清单仍是整体 off 开关（含 pricing 派生条目）."""
-        assert (
-            compose_bindable_catalog(["zhipu"], [], [_price("zhipu", "glm-5.5")]) == []
+    def test_empty_config_still_derives_from_pricing(self):
+        """bindable_models 空清单时 pricing 派生条目照常进下拉."""
+        cat = compose_bindable_catalog(["zhipu"], [], [_price("zhipu", "glm-5.5")])
+        assert any(e["model"] == "glm-5.5" and e["vendor"] == "zhipu" for e in cat)
+
+    def test_catalog_sorted_newest_version_first(self):
+        """下拉顺序 = 模型版本降序（越新越靠前），跨 vendor 全局排序."""
+        cat = compose_bindable_catalog(
+            ["zhipu", "anthropic", "minimax"],
+            [],
+            [_price("zhipu", "glm-5.5"), _price("minimax", "minimax-m2.7")],
         )
+        versions = [model_version(e["model"]) for e in cat]
+        known = [v for v in versions if v]
+        assert known == sorted(known, reverse=True)
+        # 版本号 (5,5) 的三者并列最新，排头；glm-4.7 之类老版本必在其后
+        assert model_version(cat[0]["model"]) == (5, 5)
+        assert [e["model"] for e in cat].index("glm-4.7") > [
+            e["model"] for e in cat
+        ].index("glm-5.4")
 
     def test_offline_derived_model_keeps_identity_rule(self):
         """下线模型保留 identity 规则：已绑会话继续 exact 命中原名，不被回退改写."""
@@ -210,6 +245,15 @@ class TestPricingDerivedCatalog:
         )
         rules = builtin_identity_rules(cat)
         assert any(r.pattern == "glm-5.5" and r.vendors == ["zhipu"] for r in rules)
+
+
+def test_model_version_parses_major_minor():
+    assert model_version("glm-5.3-flash") == (5, 3)
+    assert model_version("claude-opus-4-8") == (4, 8)
+    assert model_version("claude-sonnet-5-5") == (5, 5)
+    assert model_version("minimax-m2.7") == (2, 7)
+    assert model_version("qwen3.6-plus") == (3, 6)
+    assert model_version("no-version-here") is None
 
 
 # ── builtin_identity_rules ──────────────────────────────────
