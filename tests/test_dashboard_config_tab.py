@@ -170,10 +170,11 @@ def test_sessions_table_uses_fixed_width_tokens(client: TestClient):
     colgroup = colgroup[: colgroup.index("</colgroup>")]
     assert "%" not in colgroup
     assert colgroup.count("width:var(--s-") == 11
-    # 合计 1070px：Model Bind / Client 前移后收窄各列，小屏浏览器可完整显示 11 列
+    # 合计 1092px：Model Bind / Client 前移后收窄各列，小屏浏览器可完整显示 11 列
+    # （Success 列须容纳「100%」+ 56px 进度条：该单元格 overflow visible，再窄会探出触发横向滚动）
     tokens = _width_tokens(html)
     cols = re.findall(r"width:var\(--s-([a-z]+)\)", colgroup)
-    assert sum(tokens[c] for c in cols) == 1070
+    assert sum(tokens[c] for c in cols) == 1092
 
 
 # 大写 + letter-spacing 表头的浏览器实测宽（含左右 padding，1286px 视口，Chrome）；
@@ -611,6 +612,7 @@ _DOM_HARNESS = textwrap.dedent(
     }
     const pill = name => root.querySelector('.cfg-pills .range-btn[data-pill="' + name + '"]').click();
     const sub = vendor => root.querySelector('.cfg-subpills .range-btn[data-vendor="' + vendor + '"]').click();  // Vendors 子页签（含 tiers）
+    const sec = id => root.querySelector('.cfg-subpills-3 .range-btn[data-sec="' + id + '"]').click();  // 三级子页签（vendor 分组 / Sessions / System 模块）
     const banners = () => root.querySelectorAll('.cfg-banner-text').map(b => b.textContent);
     const rows = () => root.querySelectorAll('.cfg-list-row');
     const actionBtn = (row, label) => row.querySelectorAll('.cfg-cell-actions .cfg-btn').find(b => b.textContent === label);
@@ -688,8 +690,15 @@ _DOM_HARNESS = textwrap.dedent(
       const port = root.querySelector('.cfg-row[data-path="server.port"]');
       assert.strictEqual(port.querySelector('label'), null);
       assert.strictEqual(doc.getElementById(port.querySelector('.cfg-control').getAttribute('aria-labelledby')).textContent, 'Port');
+      // System 二级页签：Server › Logging › Database › Auth › Migration；Migration 是独立页签
+      const secTab = id => root.querySelector('.cfg-subpills-3 .range-btn[data-sec="' + id + '"]').click();
+      assert.deepStrictEqual(root.querySelectorAll('.cfg-subpills-3 .range-btn[data-sec]').map(b => b.getAttribute('data-sec')), ['server', 'migration']);  // harness registry 只登记了 server.port
+      assert.strictEqual(root.querySelectorAll('.cfg-row').filter(r => r.getAttribute('data-path') === null).length, 0, 'only the active section is rendered');
+      secTab('migration');
       const migration = root.querySelectorAll('.cfg-row').filter(r => r.getAttribute('data-path') === null);
       assert.strictEqual(migration.length, 5);
+      secTab('server');
+      assert.ok(root.querySelector('.cfg-row[data-path="server.port"]'), 'switching back re-renders Server');
 
       // 3) Sessions 溢出单元格经 truncTitle 补 tooltip；Model Bind 单元格除外
       const table = doc.body.appendChild(new Node('table')); table.className = 'session-table';
@@ -755,6 +764,7 @@ _DOM_HARNESS = textwrap.dedent(
       await CT.refresh(true);
       pill('vendors');
       root.querySelector('.cfg-subpills .range-btn[data-vendor="zhipu"]').click();  // 子 pill 粘滞：先前停在 Native API
+      sec('credentials');  // API Key 属 Credentials 三级页签
       const menu = root.querySelector('select.cfg-secret-menu');
       menu.value = 'set'; menu.dispatch('change');
       const inp = root.querySelector('.cfg-secret-input');
@@ -801,6 +811,7 @@ _DOM_HARNESS = textwrap.dedent(
       pill('system');
       assert.ok(root.querySelector('.cfg-body > p.cfg-note').textContent.includes('Google Secret 例外'));
       assert.strictEqual(root.querySelector('.cfg-row[data-path="logging.ro_secret"] select'), null);
+      sec('auth');  // Google Secret 属 Auth 二级页签
       const gmenu = root.querySelector('.cfg-row[data-path="auth.google_client_secret"] select.cfg-secret-menu');
       gmenu.value = 'clear'; gmenu.dispatch('change');
       const putsBefore9 = net.puts.length;
@@ -819,14 +830,25 @@ _DOM_HARNESS = textwrap.dedent(
       ];
       view.values.vendors = [{ vendor: 'zhipu', enabled: true }];
       view.defaults.vendors = [{ vendor: 'zhipu', enabled: true }];
-      view.registry.fields = registry.concat([{ path: 'tiers', label: 'Tiers', widget: 'list', description: '链路', enum: ['zhipu'] }]);
+      view.registry.fields = registry.concat([
+        { path: 'tiers', label: 'Tiers', widget: 'list', description: '链路', enum: ['zhipu'] },
+        { path: 'vendors.*.timeout_ms', label: 'Timeout', widget: 'number', vendors: ['zhipu'], group: 'General', description: '超时' },
+        { path: 'vendors.*.circuit_breaker.failure_threshold', label: 'Threshold', widget: 'number', vendors: ['zhipu'], group: 'Circuit Breaker', description: '阈值' },
+      ]);
       await CT.refresh(true);
       // Model Mapping 已拆到各 vendor 子页签（全局规则在每个 vendor 页都可见）；三条规则 scope 均为 All
       pill('vendors'); sub('tiers');
       assert.strictEqual(root.querySelectorAll('.cfg-subpills .range-btn[data-vendor]')[0].getAttribute('data-vendor'), 'tiers', 'Tiers is the first Vendors sub-pill');
       assert.ok(Array.from(root.querySelectorAll('.cfg-body .cfg-section-title span')).some(x => x.textContent === 'Tiers'), 'default Vendors sub-pill renders Tiers');
       sub('zhipu');
-      assert.ok(root.querySelector('.cfg-list .cfg-section-head .cfg-section-title span') && Array.from(root.querySelectorAll('.cfg-section-title span')).some(x => x.textContent === 'Model Mapping'), 'Model Mapping block lives in the vendor sub-pill');
+      assert.strictEqual(root.querySelector('.cfg-subpills .range-btn[data-vendor="zhipu"]').textContent, 'Zhipu', 'vendor sub-pill label is capitalized');
+      const secs = () => Array.from(root.querySelectorAll('.cfg-subpills-3 .range-btn[data-sec]')).map(x => x.getAttribute('data-sec'));
+      assert.deepStrictEqual(secs(), ['general', 'model_mapping', 'circuit_breaker'], 'General › Model Mapping › Circuit Breaker');
+      assert.strictEqual(root.querySelector('.cfg-subpills-3 .range-btn[aria-current="true"]').getAttribute('data-sec'), 'general', 'default lands on General');
+      assert.ok(root.querySelector('.cfg-row[data-path="vendors.zhipu.timeout_ms"]') && !root.querySelector('.cfg-list'), 'only the active section is rendered');
+      sec('model_mapping');
+      assert.strictEqual(root.querySelector('.cfg-subpills-3 .range-btn[aria-current="true"]').getAttribute('data-sec'), 'model_mapping');
+      assert.ok(Array.from(root.querySelectorAll('.cfg-section-title span')).some(x => x.textContent === 'Model Mapping'), 'Model Mapping is a 3rd-level tab inside the vendor sub-pill');
       rows()[1].click(); // 展开 B（index 1）
       assert.ok(root.querySelector('.cfg-detail-row .cfg-row[data-path="model_mapping.1.pattern"]'));
       rows()[0].querySelector('.cfg-btn-icon[aria-label="下移"]').focus();
@@ -913,7 +935,7 @@ _DOM_HARNESS = textwrap.dedent(
       ]);
       view.values.vendors = [{ vendor: 'zhipu', enabled: true, concurrency: { models: { 'glm-x': 3 } } }];
       await CT.refresh(true);
-      pill('vendors');
+      pill('vendors'); sec('concurrency');  // Per-Model 并发表属 Concurrency 三级页签
       assert.strictEqual(root.querySelector('.cfg-map-row span.cfg-map-key').textContent, 'glm-x');
       root.querySelector('.cfg-map-row .cfg-btn-sm').click(); // 移除 glm-x
       assert.strictEqual(root.querySelector('.cfg-map-row span.cfg-map-key'), null);

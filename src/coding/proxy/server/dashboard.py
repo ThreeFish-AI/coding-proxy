@@ -273,9 +273,9 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
          --col-* 其余 token 与 Config 共用，改宽度需两边核对）；
          宽度 ≥ 大写表头实测宽 + 左右 padding，并容纳典型内容；超长内容省略号 + tooltip；
          Model Bind / Client 前移到 Last Active 之后（醒目位），
-         合计 1070px：小屏浏览器无需横向滚动即可完整显示 11 列） */
+         合计 1092px：小屏浏览器无需横向滚动即可完整显示 11 列） */
       --s-session: 110px;
-      --s-title: 110px;
+      --s-title: 96px;
       --s-time: 110px;
       --s-req: 94px;
       --s-tok: 80px;
@@ -284,7 +284,7 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
       --s-latency: 88px;
       --s-bind: 108px;
       --s-client: 88px;
-      --s-success: 88px;
+      --s-success: 124px;  /* 「100%」+ 56px 进度条不可压缩，再窄进度条会探出列外触发横向滚动 */
       /* 表格固定列宽 token（Sessions 与 Config 共用：同一属性同一宽度；
          宽度 ≥ 大写表头实测宽 + 左右 padding，并容纳典型内容；超长内容省略号 + tooltip） */
       --col-order: 88px;
