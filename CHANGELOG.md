@@ -2,6 +2,13 @@
 
 本文件基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 规范维护，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.6.11](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.11) - 2026-12-04
+
+> 本版主轴：Model Bind 绑定的模型出现故障时，不再直接报错，而是回退到其他 vendor 的同档模型。
+
+- fix(model-bind): **绑定模型的 vendor 故障时按订阅顺序回退到同档模型**：此前给会话设了 Model Bind 后，绑定模型出现 429、529、额度用光时错误直接返回客户端，归属 vendor 熔断时返回 400；现在归属 vendor 仍排第一，其后按订阅状态顺序接其余 vendor，故障时回退到它们的同档模型（GLM-5.4 对应 Opus，GLM-5.3-Flash 对应 Sonnet，以此类推），归属 vendor 恢复后下一个请求自动回到它。档位由现有 `model_mapping` 反查，不新增配置：默认映射里 zhipu 的 opus 档指向 `glm-5.2`，要让 GLM-5.4 对应 Opus，需在 Config 页把 `claude-opus-.*` 的 zhipu 目标改为 `glm-5.4`，查不到档位时回退 vendor 收到客户端原模型，行为同 Default。归属 vendor 不认识绑定模型时跳过，无归属的自定义模型只让认识它的 vendor 接单；回退接单记 INFO `Model Bind fallback`；全链不可用的报错点明绑定模型（#334）；
+- docs(model-bind): `docs/arch/session-model-bind.md` 重写绑定语义并嵌入决策流图（`docs/diagrams/model-bind-failover/`），`config-reference.md` 同步，`docs/.agents/issue.md` 登记 I-018；README 首图徽标更新为 v0.6.11（#334）；
+
 ## [v0.6.10](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.10) - 2026-12-03
 
 > 本版主轴：Antigravity 会话在 Sessions 页显示标题，不再是「–」。
