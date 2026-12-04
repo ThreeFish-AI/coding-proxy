@@ -65,6 +65,12 @@ class AnthropicVendor(BaseVendor):
     透传 Claude Code 发来的 OAuth token 和请求体到 Anthropic API.
     """
 
+    @property
+    def requires_client_credentials(self) -> bool:
+        # 凭证来自客户端请求头（Claude Code OAuth 登录态）：未登录 Claude Code
+        # 订阅的客户端（如 PI）没有可用凭证，路由到这层必然 401
+        return True
+
     def __init__(
         self, config: AnthropicConfig, failover_config: FailoverConfig
     ) -> None:
