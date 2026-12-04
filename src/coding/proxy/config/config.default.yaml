@@ -784,24 +784,20 @@ antigravity_gateway:
 # 未配置时（默认），所有 Session 使用全局 tiers 顺序。
 session_policies:
   policies: []
-  # 可绑定模型显式定制层 —— 下拉选项 = 本清单 ∪ 内置 vendor 目录（按激活
-  # vendor 过滤，见 vendors/model_catalog.py）。同名条目本清单覆盖 label/tiers
-  # （tiers 留空继承内置归属值）；exclude: true 剔除同名内置条目。
+  # 可绑定模型显式定制层（可留空）—— 下拉选项 = 内置 vendor 目录（按激活
+  # vendor 过滤，见 vendors/model_catalog.py）∪ Pricing 页配价的 native 模型
+  # ∪ 本清单，按模型版本新旧排序（越新越靠前）。本清单只做定制：同名条目
+  # 覆盖 label/tiers（tiers 留空继承内置归属值）；exclude: true 剔除同名
+  # 内置条目。留空不影响下拉（内置目录与 Pricing 照常生效）。
   # 绑定语义为「归属 vendor 优先 + 同档回退」：目录内模型优先发给原生归属
   # vendor，其故障（429/529/额度用光/熔断）时按订阅状态顺序回退到其他
   # vendor 的同档模型；identity 映射规则由内置目录自动合成，无需手配。
-  bindable_models:
-    - label: "Opus 4.6"
-      model: "claude-opus-4-6"
-    - label: "Sonnet 4.6"
-      model: "claude-sonnet-4-6"
-    - label: "Haiku 4.5"
-      model: "claude-haiku-4-5"
-    # 覆盖内置条目示例（重命名 + 剔除）：
-    # - label: "我的 GLM 5.3"
-    #   model: "glm-5.3"
-    # - model: "glm-4.5-air"
-    #   exclude: true
+  bindable_models: []
+  # 覆盖内置条目示例（重命名 + 剔除）：
+  # - label: "我的 GLM 5.3"
+  #   model: "glm-5.3"
+  # - model: "glm-4.5-air"
+  #   exclude: true
   # 标题前缀 → 供应商自动绑定。
   # 当 Session 标题以指定前缀开头时，自动将该 Session 绑定到对应供应商。
   # 匹配规则按列表顺序求值，首次匹配生效。仅作用于 /v1/messages 路由链；

@@ -269,18 +269,24 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
       --shadow-md: 0 8px 24px rgba(0,0,0,.3);
       --gradient-primary: linear-gradient(135deg, #667eea, #764ba2);
       --gap-section: 12px;
-      /* 表格固定列宽 token（Sessions 与 Config 共用：同一属性同一宽度；
+      /* Sessions 表格固定列宽 token（s- 前缀，仅 Sessions 使用；
+         --col-* 其余 token 与 Config 共用，改宽度需两边核对）；
          宽度 ≥ 大写表头实测宽 + 左右 padding，并容纳典型内容；超长内容省略号 + tooltip；
-         Sessions 合计 1328px = main 内容区） */
-      --col-session: 136px;
-      --col-title: 152px;
-      --col-time: 112px;
-      --col-count: 100px;
-      --col-models: 144px;
-      --col-vendors: 96px;
-      --col-latency: 120px;
-      --col-success: 120px;
-      --col-client: 128px;
+         Model Bind / Client 前移到 Last Active 之后（醒目位），
+         合计 1070px：小屏浏览器无需横向滚动即可完整显示 11 列） */
+      --s-session: 110px;
+      --s-title: 110px;
+      --s-time: 110px;
+      --s-req: 94px;
+      --s-tok: 80px;
+      --s-models: 104px;
+      --s-vendors: 90px;
+      --s-latency: 88px;
+      --s-bind: 108px;
+      --s-client: 88px;
+      --s-success: 88px;
+      /* 表格固定列宽 token（Sessions 与 Config 共用：同一属性同一宽度；
+         宽度 ≥ 大写表头实测宽 + 左右 padding，并容纳典型内容；超长内容省略号 + tooltip） */
       --col-order: 88px;
       --col-vendor: 120px;
       --col-name: 160px;
@@ -343,7 +349,15 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
       border: 1px solid rgba(88,166,255,.2);
       font-family: 'JetBrains Mono', monospace;
     }
-    .refresh-time { font-size: 12px; color: var(--text-tertiary); }
+    /* 刷新时间独立于 header-right，绝对定位居中：header-right 只放主页签与刷新按钮，右侧固定 */
+    .refresh-time {
+      position: absolute;
+      left: 50%;
+      transform: translateX(-50%);
+      font-size: 12px;
+      color: var(--text-tertiary);
+      white-space: nowrap;
+    }
     .btn-refresh {
       padding: 5px 12px; border-radius: var(--radius-sm);
       background: rgba(48,54,61,.5);
@@ -866,6 +880,15 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
     .page-btn:hover:not(:disabled) { background: var(--bg-card-hover); color: var(--text-primary); border-color: rgba(88,166,255,.3); }
     .page-btn:disabled { opacity: .35; cursor: default; }
     .page-info { font-family: 'JetBrains Mono', monospace; font-size: 12px; }
+    .page-size select {
+      padding: 4px 6px; border-radius: 6px;
+      background: rgba(48,54,61,.4); border: 1px solid rgba(255,255,255,.08);
+      color: var(--text-secondary); font-size: 12px;
+      cursor: pointer; outline: none;
+    }
+    .page-size select:hover { color: var(--text-primary); border-color: rgba(88,166,255,.3); }
+    .page-size select:focus { border-color: rgba(88,166,255,.6); }
+    .page-size select option { background: var(--bg-card); color: var(--text-primary); }
     /* ── 加载态 ── */
     .loading { opacity: .4; pointer-events: none; }
     /* ── 图表标签截断 ── */
@@ -1096,13 +1119,13 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
     <h1>Coding Proxy Dashboard</h1>
     <span class="badge" id="version-badge">v-.-.-</span>
   </div>
+  <span class="refresh-time" id="refresh-time">正在加载…</span>
   <div class="header-right">
     <nav class="tabs" role="tablist" aria-label="Dashboard sections">
       <button type="button" class="tab-btn active" id="tab-btn-overview" role="tab" aria-controls="tab-pane-overview" aria-selected="true" data-tab="overview" onclick="switchTab('overview')">Overview</button>
       <button type="button" class="tab-btn" id="tab-btn-sessions" role="tab" aria-controls="tab-pane-sessions" aria-selected="false" data-tab="sessions" onclick="switchTab('sessions')">Sessions</button>
       <button type="button" class="tab-btn" id="tab-btn-config" role="tab" aria-controls="tab-pane-config" aria-selected="false" data-tab="config" onclick="switchTab('config')">Config</button>
     </nav>
-    <span class="refresh-time" id="refresh-time">正在加载…</span>
     <button class="btn-refresh" onclick="refresh()">⟳ 刷新</button>
   </div>
 </header>
@@ -1224,31 +1247,31 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
     <div class="session-table-wrap" id="sessions-table-wrap">
       <table class="session-table">
         <colgroup>
-          <col style="width:var(--col-session)">
-          <col style="width:var(--col-title)">
-          <col style="width:var(--col-time)">
-          <col style="width:var(--col-count)">
-          <col style="width:var(--col-count)">
-          <col style="width:var(--col-models)">
-          <col style="width:var(--col-vendors)">
-          <col style="width:var(--col-latency)">
-          <col style="width:var(--col-success)">
-          <col style="width:var(--col-vendor)">
-          <col style="width:var(--col-client)">
+          <col style="width:var(--s-session)">
+          <col style="width:var(--s-title)">
+          <col style="width:var(--s-time)">
+          <col style="width:var(--s-bind)">
+          <col style="width:var(--s-client)">
+          <col style="width:var(--s-req)">
+          <col style="width:var(--s-tok)">
+          <col style="width:var(--s-models)">
+          <col style="width:var(--s-vendors)">
+          <col style="width:var(--s-latency)">
+          <col style="width:var(--s-success)">
         </colgroup>
         <thead>
           <tr>
             <th>Session ID</th>
             <th>Title</th>
             <th>Last Active</th>
+            <th>Model Bind</th>
+            <th>Client</th>
             <th>Requests</th>
             <th>Tokens</th>
             <th>Models</th>
             <th>Vendors</th>
-            <th>Avg Latency</th>
+            <th>Latency</th>
             <th>Success</th>
-            <th>Model Bind</th>
-            <th>Client</th>
           </tr>
         </thead>
         <tbody id="sessions-tbody">
@@ -1258,6 +1281,14 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="session-pagination" id="session-pagination">
         <span class="page-info" id="page-info"></span>
         <div style="display:flex;gap:6px;align-items:center">
+          <label class="page-size" title="每页行数">
+            <select id="page-size" onchange="changePageSize(this.value)">
+              <option value="12">12 / 页</option>
+              <option value="24">24 / 页</option>
+              <option value="48">48 / 页</option>
+              <option value="96">96 / 页</option>
+            </select>
+          </label>
           <button class="page-btn" id="btn-prev" onclick="changePage(-1)">Prev</button>
           <span class="page-info" id="page-num"></span>
           <button class="page-btn" id="btn-next" onclick="changePage(1)">Next</button>
@@ -3059,7 +3090,7 @@ function formatVendorTags(vendors, cats) {
 // ── Sessions Pagination State ──
 var allSessions = [];
 var sessionPage = 0;
-var sessionPageSize = 30;
+var sessionPageSize = 12;
 var sessionBindMap = {};
 var sessionBindableModels = [];
 
@@ -3117,14 +3148,14 @@ function renderSessionPage() {
         '</td>' +
         '<td class="session-title" title="' + escapeHtml(sessionTitle) + '">' + (sessionTitle ? escapeHtml(sessionTitle) : '–') + '</td>' +
         '<td>' + relativeTime(s.last_active_ts) + '</td>' +
+        '<td class="cell-bind" onclick="event.stopPropagation()">' + selectHtml + '</td>' +
+        '<td title="' + escapeHtml(clientsFull.join(', ')) + '">' + formatCategories(s.client_categories) + '</td>' +
         '<td style="font-family:JetBrains Mono,monospace">' + fmtNum(s.total_requests) + '</td>' +
         '<td style="font-family:JetBrains Mono,monospace">' + fmtTokens(s.total_tokens) + '</td>' +
         '<td title="' + escapeHtml(modelsFull.join(', ')) + '">' + formatSessionTags(s.models, 3) + '</td>' +
         '<td title="' + escapeHtml(vendorsFull.join(', ')) + '">' + formatVendorTags(s.vendors, s.client_categories) + '</td>' +
         '<td style="font-family:JetBrains Mono,monospace">' + fmtDuration(s.avg_duration_ms) + '</td>' +
         '<td class="cell-success">' + successBarHtml(s.success_rate) + '</td>' +
-        '<td class="cell-bind" onclick="event.stopPropagation()">' + selectHtml + '</td>' +
-        '<td title="' + escapeHtml(clientsFull.join(', ')) + '">' + formatCategories(s.client_categories) + '</td>' +
         '</tr>' +
         '<tr class="row-detail"><td colspan="11"><div class="detail-card">' +
           '<div class="detail-title-row">' +
@@ -3157,6 +3188,14 @@ function renderSessionPage() {
   document.getElementById('btn-next').disabled = (sessionPage >= totalPages - 1);
 }
 
+function changePageSize(v) {
+  var n = parseInt(v, 10);
+  if (!n || n < 1) return;
+  sessionPageSize = n;
+  sessionPage = 0;
+  renderSessionPage();
+}
+
 function changePage(delta) {
   var totalPages = Math.max(1, Math.ceil(allSessions.length / sessionPageSize));
   sessionPage = Math.max(0, Math.min(totalPages - 1, sessionPage + delta));
@@ -3172,25 +3211,15 @@ function buildModelSelect(sessionKey, binding, bindableModels) {
   var defaultLabel = vendorOnly ? 'Default (vendor: ' + vendorOnly + ')' : 'Default';
   var html = '<select class="bind-select" data-session-key="' + escapeHtml(sessionKey) + '" title="Session-level model override — applies from the next request; in-flight requests keep the old model. If the bound vendor errors (429/529/quota/breaker), the request falls back to the next vendor in subscription order with a same-tier model.">';
   html += '<option value=""' + (!boundModel ? ' selected' : '') + '>' + escapeHtml(defaultLabel) + '</option>';
-  // 按 vendor 分组渲染（内置目录条目带 vendor 字段；custom/无 vendor 条目落 Custom 组）
-  var groups = {};
-  var groupOrder = [];
+  // 平铺单层列表：服务端已按模型版本新旧排序（越新越靠前，/api/status），
+  // 按 vendor 分 optgroup 会打乱这个顺序；vendor 以后缀形式随 label 显示
+  var vendors = {};
+  bindableModels.forEach(function(m) { vendors[m.model] = m.vendor || ''; });
   bindableModels.forEach(function(m) {
-    var g = m.vendor || 'custom';
-    if (!groups[g]) { groups[g] = []; groupOrder.push(g); }
-    groups[g].push(m);
-  });
-  groupOrder.forEach(function(g) {
-    if (groupOrder.length > 1) {
-      html += '<optgroup label="' + escapeHtml(g.charAt(0).toUpperCase() + g.slice(1)) + '">';
-    }
-    groups[g].forEach(function(m) {
-      var v = m.model || '';
-      html += '<option value="' + escapeHtml(v) + '"' + (v === boundModel ? ' selected' : '') + '>' + escapeHtml(m.label || v) + '</option>';
-    });
-    if (groupOrder.length > 1) {
-      html += '</optgroup>';
-    }
+    var v = m.model || '';
+    var lbl = m.label || v;
+    if (vendors[v] && vendors[v] !== 'custom' && lbl.indexOf(vendors[v]) < 0) lbl += '  · ' + vendors[v];
+    html += '<option value="' + escapeHtml(v) + '"' + (v === boundModel ? ' selected' : '') + '>' + escapeHtml(lbl) + '</option>';
   });
   if (boundModel && !bindableModels.some(function(m) { return m.model === boundModel; })) {
     html += '<option value="' + escapeHtml(boundModel) + '" selected>' + escapeHtml(boundModel) + ' (off-list)</option>';

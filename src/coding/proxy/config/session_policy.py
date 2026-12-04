@@ -121,9 +121,9 @@ class SessionPoliciesConfig(BaseModel):
     bindable_models: list[BindableModel] = Field(
         default_factory=list,
         description=(
-            "可绑定模型的显式定制层：非空时下拉选项为其与内置 vendor 目录"
-            "（按激活 vendor 过滤）的合成结果，API 只允许绑定合成清单内的模型；"
-            "空清单 = 整体关闭模型绑定（含内置目录）。"
+            "可绑定模型的显式定制层：下拉选项 = 内置 vendor 目录（按激活 vendor "
+            "过滤）∪ pricing 配价模型 ∪ 本清单；同名条目覆盖 label/tiers，"
+            "exclude=True 剔除。空清单 = 不做定制（内置目录与 pricing 照常生效）。"
             "label 与 model 在清单内必须唯一。"
         ),
     )

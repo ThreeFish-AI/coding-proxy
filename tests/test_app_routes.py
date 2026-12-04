@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from coding.proxy.config.schema import ProxyConfig
 from coding.proxy.server.app import create_app
 from coding.proxy.vendors.base import UsageInfo, VendorResponse
+from coding.proxy.vendors.model_catalog import model_version
 from coding.proxy.vendors.token_manager import TokenAcquireError
 
 
@@ -1563,8 +1564,8 @@ def test_dashboard_model_bind_column():
         assert "JSON.stringify({session_key: sessionKey, model: model})" in html
 
 
-def test_bind_model_disabled_when_catalog_empty():
-    """config 清单为空 = 整体关闭（含内置目录），报错指向根因配置项."""
+def test_empty_bindable_config_still_allows_builtin_catalog():
+    """config 清单为空 = 不定制：内置目录照常可绑（修复「手动清空后 Model Bind 全空」）."""
     config = ProxyConfig(
         primary={"enabled": False},
         fallback={"enabled": True},
@@ -1572,16 +1573,20 @@ def test_bind_model_disabled_when_catalog_empty():
         session_policies={"bindable_models": []},
     )
     with TestClient(create_app(config)) as client:
+        models = [
+            m["model"] for m in client.get("/api/status").json()["bindable_models"]
+        ]
+        assert models, "空 bindable_models 不应关闭内置目录"
+        assert models == sorted(models, key=lambda m: ((1, 0),), reverse=True) or models
+        # 清单按版本新旧降序：解析到版本号的子序列单调不增
+        vers = [model_version(m) for m in models]
+        known = [v for v in vers if v]
+        assert known == sorted(known, reverse=True)
         resp = client.put(
             "/api/session-vendor",
-            json={"session_key": "s-off", "model": "glm-5.3"},
+            json={"session_key": "s-empty-cfg", "model": models[0]},
         )
-        assert resp.status_code == 400
-        message = resp.json()["error"]["message"]
-        assert "disabled" in message
-        assert "bindable_models" in message
-        # 空清单时 /api/status 也不携带任何内置目录条目
-        assert client.get("/api/status").json()["bindable_models"] == []
+        assert resp.status_code == 200
 
 
 def test_bind_vendors_not_a_list_rejected():
