@@ -1048,6 +1048,7 @@
     return name === '— / —' ? '空行' : name;
   }
   // o.deletable(item, i)：行级移除开关（返回 false 不出「移除」）；o.rowActions(item, i)：行内额外按钮
+  // 二者的 i 与 o.fields(i) 一致：过滤视图下是真实数组的下标（o.filter 存在时视图下标 ≠ 真实下标）
   function listBlock(o) {
     // o.filter：按条目过滤的视图（如 Model Mapping 按 vendor scope 拆分）。列表操作的是
     // 过滤后的子集；写回时按原子集下标「原位回填」（新增条目追加到真实数组末尾），
@@ -1060,12 +1061,14 @@
     var setArr = function (a, open) {
       if (!o.filter) { setIn(S.work, o.parts, a); }
       else {
-        // 原位回填：过滤视图第 k 行落到其在全量中的 slot，非视图行原位保留（可在任意位置），新行追加末尾
-        var full = real();
-        setIn(S.work, o.parts, full.map(function (_, i) {
+        // 原位回填：过滤视图第 k 行落到其在全量中的 slot，非视图行原位保留（可在任意位置），新行追加末尾。
+        // 视图里移除行后 a 比 slots 短：多出的 slot 没有对应行，丢弃（否则数组尾部会回填 undefined）
+        var full = real(), back = [];
+        full.forEach(function (row, i) {
           var k = slots.indexOf(i);
-          return k < 0 ? full[i] : a[k];
-        }).concat(a.slice(slots.length)));
+          if (k < 0) back.push(row); else if (k < a.length) back.push(a[k]);
+        });
+        setIn(S.work, o.parts, back.concat(a.slice(slots.length)));
       }
       S.expanded[o.key] = open; changed(); rerender();
     };
@@ -1106,8 +1109,8 @@
       rows.push(h('tr', { class: 'cfg-list-row' + (open ? ' cfg-row-open' : ''), 'data-path': pathOf(i), onclick: toggle },
         (o.ordered ? [orderCell(arr(), i, move, prefix)] : []).concat(cells, [h('td', { class: 'cfg-cell-actions' }, [
           btn(open ? '收起' : '编辑', function (e) { e.stopPropagation(); toggle(); }, 'cfg-btn-sm', { 'aria-expanded': open ? 'true' : 'false' }),
-        ].concat(o.rowActions ? (o.rowActions(item, i) || []) : [], [
-          S.readonly || !canDelete(item, i) ? null : btn('移除', function (e) { e.stopPropagation(); removeRow(i); }, 'cfg-btn-sm cfg-btn-danger'),
+        ].concat(o.rowActions ? (o.rowActions(item, ri(i)) || []) : [], [
+          S.readonly || !canDelete(item, ri(i)) ? null : btn('移除', function (e) { e.stopPropagation(); removeRow(i); }, 'cfg-btn-sm cfg-btn-danger'),
         ])), h('td')])));
       if (!open) return;
       var fields = o.fields(ri(i)).map(function (f) {
