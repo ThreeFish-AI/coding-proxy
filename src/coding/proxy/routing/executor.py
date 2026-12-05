@@ -814,16 +814,41 @@ def _log_http_error_detail(
                 detail_parts.append(f"  error_type={err.get('type', 'N/A')}")
                 detail_parts.append(f"  error_msg={err.get('message', 'N/A')[:200]}")
     else:
-        detail_parts.append(f"  message={str(exc)[:300]}")
+        # httpx 的传输异常常无消息（底层 anyio ClosedResourceError / EndOfStream 等被
+        # 映射为空文案）：补上异常链，区分「上游断流」与「本地关闭 client」（如旧 generation 强制关闭）
+        detail_parts.append(f"  message={_exception_message(exc)}")
     # 熔断器状态快照
     if tier and tier.circuit_breaker:
         cb = tier.circuit_breaker
         cb_info = cb.get_info()
         detail_parts.append(
             f"  circuit_breaker={cb_info['state']} "
-            f"(failures={cb_info['failure_count']}/{cb._failure_threshold})"
+            f"(failures={cb_info['failure_count']}/{cb._failure_threshold} before this failure)"
         )
     logger.warning("\n".join(detail_parts))
+
+
+def _exception_message(exc: BaseException, limit: int = 300) -> str:
+    """异常文案：有消息取消息；否则沿 __cause__ / __context__ 链给出底层异常类型名."""
+    text = str(exc).strip()
+    chain: list[str] = []
+    seen: set[int] = {id(exc)}
+    cur: BaseException | None = exc
+    while cur is not None:
+        for attr in ("__cause__", "__context__"):
+            nxt = getattr(cur, attr, None)
+            if isinstance(nxt, BaseException) and id(nxt) not in seen:
+                seen.add(id(nxt))
+                chain.append(type(nxt).__name__)
+                cur = nxt
+                break
+        else:
+            break
+    if not text:
+        text = f"({type(exc).__name__} without message)"
+    if chain:
+        text += f"  ← {' ← '.join(chain)}"
+    return text[:limit]
 
 
 def _has_tool_results(body: dict[str, Any]) -> bool:

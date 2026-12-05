@@ -122,6 +122,59 @@ async def test_noop_put_does_not_swap_generation(bootstrap_drift):
             assert manager.current_app is current
 
 
+async def _put_failover(client, token, status_codes: list[int]):
+    """改 failover 段（tiers 不动）触发换代."""
+    view = (await client.get("/api/config", headers=_auth(token))).json()
+    failover = dict(view["values"]["failover"])
+    failover["status_codes"] = status_codes
+    return await client.put(
+        "/api/config",
+        headers=_auth(token),
+        json={
+            "revisions": {"failover": view["revisions"]["failover"]},
+            "sections": {"failover": failover},
+        },
+    )
+
+
+async def test_runtime_priority_order_survives_swap_when_tiers_unchanged():
+    """Dashboard 拖拽调整的优先级属运行时状态：tiers 未变的换代把它带到新 generation."""
+    token = load_or_create_admin_token()
+    async with serving() as (manager, client):
+        assert await _status_order(client) == DEFAULT_ORDER
+        resp = await client.put(
+            "/api/tier-order", json={"vendors": ["copilot", "zhipu", "anthropic"]}
+        )
+        assert resp.status_code == 200, resp.text
+
+        resp = await _put_failover(client, token, [429, 503, 500])
+        body = resp.json()
+        assert body["applied"] is True and body["apply_error"] is None, body
+        assert manager.current_app.state.router.get_vendor_names() == [
+            "copilot",
+            "zhipu",
+            "anthropic",
+        ]
+        assert await _status_order(client) == ["copilot", "zhipu", "anthropic"]
+        assert not any("优先级顺序" in n for n in body["reset_runtime"]), body
+
+
+async def test_runtime_priority_order_resets_when_config_tiers_change():
+    """Config 里改了 tiers 顺序：以配置为准（与重启一致），并在 reset_runtime 中提示."""
+    token = load_or_create_admin_token()
+    async with serving() as (manager, client):
+        resp = await client.put(
+            "/api/tier-order", json={"vendors": ["copilot", "zhipu", "anthropic"]}
+        )
+        assert resp.status_code == 200, resp.text
+
+        resp = await _put_tiers(client, token, ["anthropic", "zhipu", "copilot"])
+        body = resp.json()
+        assert body["applied"] is True
+        assert await _status_order(client) == ["anthropic", "zhipu", "copilot"]
+        assert any("优先级顺序已恢复" in n for n in body["reset_runtime"]), body
+
+
 # ── 流式请求跨切换（真实 app）────────────────────────────────────
 
 

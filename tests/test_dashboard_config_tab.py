@@ -981,6 +981,27 @@ _DOM_HARNESS = textwrap.dedent(
       assert.ok(texts[0].includes('z') && texts[2].includes('x'), 'visible rows swapped in place, hidden row untouched: ' + texts.join('|'));
       assert.ok(texts[1].includes('y') && texts[1].includes('Offline'), texts.join('|'));
       assert.strictEqual(rows().length, 3);
+      // 12d) 过滤视图里的「下线 / 上线 / 移除」按真实下标落行：视图下标 ≠ 真实下标时不能错位到别的行
+      actionBtn(rows()[2], '下线').click();  // 表序 z, y(已下线), x：先下线 x
+      actionBtn(rows()[1], '上线').click();  // y 上线后再下线，确保「下线」落到的就是被点的那行
+      actionBtn(rows()[1], '下线').click();
+      hideBtn().click();
+      assert.ok(rows().length === 1 && rows()[0].textContent.includes('z'), 'the clicked visible row goes offline, not the one above it');
+      actionBtn(rows()[0], '下线').click();  // 视图仅剩 z（真实第 0 行）
+      assert.strictEqual(rows().length, 0, 'last visible row goes offline too');
+      hideBtn().click();
+      const st = rows().map(r => /Offline|Online/.exec(r.textContent)[0]);
+      assert.deepStrictEqual(st, ['Offline', 'Offline', 'Offline'], 'all three rows are offline: ' + st.join('|'));
+      actionBtn(rows()[2], '上线').click();
+      assert.ok(rows()[2].textContent.includes('Online') && rows()[1].textContent.includes('Offline'), '上线 also lands on the clicked row');
+      root.querySelectorAll('.cfg-section-head .cfg-btn').find(b => b.textContent === '添加').click();
+      hideBtn().click();
+      assert.strictEqual(rows().length, 2, 'unsaved row is visible in filtered view');
+      assert.ok(rows()[1].querySelector('.cfg-btn-danger'), 'unsaved row keeps its 移除 button in the filtered view (deletable gets the real index)');
+      rows()[1].querySelector('.cfg-btn-danger').click();
+      assert.strictEqual(rows().length, 1, 'removing the unsaved row leaves saved rows intact');
+      hideBtn().click();
+      assert.strictEqual(rows().length, 3, 'filtered-view removal left no holes in the array');
       assert.strictEqual(store['coding-proxy.config-hide-offline'], '0', 'hide-offline preference is remembered per browser, off at the end');
 
       // 13) Per-Model 行移除后保存栏给「撤销」，撤销恢复该模型的上限
