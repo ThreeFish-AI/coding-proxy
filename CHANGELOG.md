@@ -2,6 +2,15 @@
 
 本文件基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 规范维护，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.6.17](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.17) - 2026-12-08
+
+> 本版主轴：修复 Models 页「隐藏已下线」视图下「下线」落错行；热切换不再重置 Dashboard 拖拽调整的 Vendors 优先级；旧 generation 强制关闭时的 `ReadError` 日志可读性；README Quick Start 补齐 PI 接入。
+
+- fix(dashboard): **「隐藏已下线」视图下「下线 / 上线 / 移除」按真实下标落行**：`listBlock` 把过滤视图的视图下标传给行内按钮与 `deletable`，而 Pricing 的「下线」按它取 `S.work.pricing[i]`，上方有隐藏行时点「下线」落到别的行、最后一行可见行则无事发生，未保存的新行在该视图下还丢了「移除」按钮；现 `rowActions` / `deletable` 与 `fields` 一致改传真实下标。顺带修复过滤视图里「移除」一行后原位回填在数组尾部留下 `undefined`（Model Mapping 按 vendor 拆页同样受影响）；
+- fix(generations): **热切换保留运行时调整的 Vendors 优先级顺序**：Dashboard 拖拽调整的优先级此前每次保存 Config 换代都回到配置的 tiers（与重启等同），只在 `reset_runtime` 里提示一句；现在与 session 绑定同一窗口迁移——配置侧 tiers 顺序未变时带到新 generation，Config 里改了 tiers 顺序 / 增删 vendor 时仍以配置为准并保留提示；
+- fix(logging): **`stream failed` 日志补异常链**：httpx 传输异常常无文案（旧 generation 排空超时强制关闭时其上仍挂着的流抛 `ReadError`，底层是 anyio `ClosedResourceError`），现空文案时沿 `__cause__` 链给出底层类型名，可一眼区分「上游断流」与「本地关闭 client」；熔断器快照 `failures=N/M` 标注为「计入本次失败前」的值（第一条 0/3、第二条 1/3 并非计数丢失）；
+- docs(readme): **Quick Start 重写**：默认链路 `zhipu → anthropic → copilot → antigravity` 与 Zhipu key 两种配置方式；Claude Code（`ANTHROPIC_BASE_URL`）与 PI（Dashboard → Config → Clients 一键写入 `models.json`，或手工贴 provider 片段；`/logout anthropic` 前置提醒）接入步骤；Dashboard 页签说明与实现对齐；
+
 ## [v0.6.16](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.16) - 2026-12-05
 
 > 本版主轴：Models 页可拖拽排序、可隐藏已下线行，URL 段名与页签文案对齐（`section=models`）；修复「已下线的 haiku-4.5 仍在 Model Bind 下拉可选」；`coding-proxy stopped` 日志不再在每次保存配置时误报。
