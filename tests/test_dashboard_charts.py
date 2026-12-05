@@ -14,6 +14,7 @@ from tests.test_dashboard_subscription_card import (
     _extract_function,
     _inline_script,
     _run_node,
+    _vendor_name_sources,
 )
 
 _CHARTS = (
@@ -168,38 +169,46 @@ def test_chart_empty_state_is_reversible(client: TestClient, tmp_path):
 def test_vendor_keys_split_by_client_category(client: TestClient, tmp_path):
     """同一 vendor 承接多客户端类别（cc / pi）时，图表键按 category 拆分且标签正确；
 
-    pi 会话必须显示 'pi | zhipu' 而不是被合并进 'cc | zhipu'；api 系 vendor 标签
+    pi 会话必须显示 'pi | Zhipu' 而不是被合并进 'cc | Zhipu'；api 系 vendor 标签
     自带前缀，不参与拆分。排序键仍按 vendor 部分对齐 tiers 顺序。"""
     script = _inline_script(client.get("/dashboard").text)
-    helpers = "\n".join(
-        _extract_function(script, f"function {name}(")
-        for name in (
-            "categoryOfRow",
-            "vendorKeyOf",
-            "vendorPart",
-            "formatVendorKeyLabel",
-            "sessionVendorLabel",
-            "sortByTierOrder",
+    helpers = (
+        _vendor_name_sources(script)
+        + "\n"
+        + "\n".join(
+            _extract_function(script, f"function {name}(")
+            for name in (
+                "categoryOfRow",
+                "vendorKeyOf",
+                "vendorPart",
+                "formatVendorKeyLabel",
+                "sessionVendorLabel",
+                "sortByTierOrder",
+            )
         )
     )
     harness = textwrap.dedent(
         r"""
-        const isApiVendor = (v) => ['anthropic-native', 'openai', 'gemini', 'antigravity-gateway'].includes(v);
-        const formatVendorLabel = (v) => isApiVendor(v) ? (v === 'antigravity-gateway' ? 'agy | antigravity' : 'api | ' + v) : 'cc | ' + v;
+        // 展示名映射取页面源码（_vendor_name_sources）：api 系去掉 -native 后缀并首字母大写
+        assert.strictEqual(vendorShortName('anthropic-native'), 'Anthropic');
+        assert.strictEqual(vendorShortName('antigravity-gateway'), 'Antigravity');
+        assert.strictEqual(vendorShortName('openai'), 'OpenAI', 'brand casing wins');
+        assert.strictEqual(formatVendorLabel('minimax'), 'cc | MiniMax');
+        assert.strictEqual(formatVendorLabel('antigravity-gateway'), 'agy | Antigravity');
         const ccRow = { vendor: 'zhipu', client_category: 'cc' };
         const piRow = { vendor: 'zhipu', client_category: 'pi' };
         assert.strictEqual(vendorKeyOf(ccRow), 'zhipu|cc');
         assert.strictEqual(vendorKeyOf(piRow), 'zhipu|pi');
         assert.strictEqual(vendorKeyOf({ vendor: 'zhipu' }), 'zhipu|cc');  // 缺失回退 cc
-        assert.strictEqual(formatVendorKeyLabel(vendorKeyOf(ccRow)), 'cc | zhipu');
-        assert.strictEqual(formatVendorKeyLabel(vendorKeyOf(piRow)), 'pi | zhipu');
-        assert.strictEqual(formatVendorKeyLabel('anthropic-native|api'), 'api | anthropic-native');
+        assert.strictEqual(formatVendorKeyLabel(vendorKeyOf(ccRow)), 'cc | Zhipu');
+        assert.strictEqual(formatVendorKeyLabel(vendorKeyOf(piRow)), 'pi | Zhipu');
+        assert.strictEqual(formatVendorKeyLabel('anthropic-native|api'), 'api | Anthropic');
         assert.strictEqual(sortByTierOrder(['zhipu|pi', 'zhipu|cc'], ['zhipu', 'anthropic']).join(','), 'zhipu|cc,zhipu|pi');
-        assert.strictEqual(sessionVendorLabel('zhipu', 'pi'), 'pi | zhipu');
-        assert.strictEqual(sessionVendorLabel('zhipu', 'cc'), 'cc | zhipu');
-        assert.strictEqual(sessionVendorLabel('zhipu', ''), 'cc | zhipu');
-        assert.strictEqual(sessionVendorLabel('zhipu', 'cc,pi'), 'cc | zhipu');  // 混合类别回退 cc
-        assert.strictEqual(sessionVendorLabel('anthropic-native', 'pi'), 'api | anthropic-native');
+        assert.strictEqual(sessionVendorLabel('zhipu', 'pi'), 'pi | Zhipu');
+        assert.strictEqual(sessionVendorLabel('zhipu', 'cc'), 'cc | Zhipu');
+        assert.strictEqual(sessionVendorLabel('zhipu', ''), 'cc | Zhipu');
+        assert.strictEqual(sessionVendorLabel('zhipu', 'cc,pi'), 'cc | Zhipu');  // 混合类别回退 cc
+        assert.strictEqual(sessionVendorLabel('anthropic-native', 'pi'), 'api | Anthropic');
         console.log('vendor category key harness OK');
         """
     )

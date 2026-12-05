@@ -525,7 +525,7 @@ for _provider in ("openai", "gemini", "anthropic"):
             f"native_api.{_provider}.inject_include_usage",
             "Include Usage",
             "bool",
-            "（仅 openai 生效）为 chat 流式请求注入 stream_options.include_usage，"
+            "（仅 OpenAI 生效）为 chat 流式请求注入 stream_options.include_usage，"
             "让上游回发 usage chunk（默认关）",
             group=_provider,
         ),

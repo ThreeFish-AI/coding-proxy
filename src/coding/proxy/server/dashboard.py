@@ -1393,24 +1393,30 @@ function now() {
 }
 
 // ── Vendor 展示名映射 ─────────────────────────────────────
-// 规则：以 cc/api/agy 前缀区分代理形态，屏蔽后端 -native 消歧后缀。
+// 规则：以 cc/api/agy 前缀区分代理形态，屏蔽后端 -native 消歧后缀；
+// 展示名首字母大写（zhipu → Zhipu），data-* / 载荷 / 复制用的键仍是原字面量。
 // _API_VENDORS 需与后端 native_api/handler.py::_VENDOR_LABEL 及
 // antigravity_gateway/handler.py::VENDOR_LABEL 对齐，新增透传 vendor 时同步更新。
 const _API_VENDORS = new Set(['anthropic-native', 'openai', 'gemini', 'antigravity-gateway']);
 function isApiVendor(v) { return _API_VENDORS.has(v); }
+// 品牌自己的大小写写法（与 Config 页 config.js 的 BRAND_NAME 保持一致，新增时两处同步）
+const BRAND_NAME = { openai: 'OpenAI', minimax: 'MiniMax' };
+// 界面上出现的 vendor 名统一走这里：去 -native 后缀 + 首字母大写（品牌写法优先）
 function vendorShortName(v) {
   if (!isValidLabel(v)) return v;
+  let name = v;
   if (isApiVendor(v)) {
-    if (v === 'antigravity-gateway') return 'antigravity';
-    return v.endsWith('-native') ? v.slice(0, -'-native'.length) : v;
+    if (v === 'antigravity-gateway') name = 'antigravity';
+    else if (v.endsWith('-native')) name = v.slice(0, -'-native'.length);
   }
-  return v;
+  if (BRAND_NAME[name]) return BRAND_NAME[name];
+  return name.charAt(0).toUpperCase() + name.slice(1);
 }
 function formatVendorLabel(v) {
   if (!isValidLabel(v)) return v;
-  if (v === 'antigravity-gateway') return 'agy | antigravity';
+  if (v === 'antigravity-gateway') return 'agy | ' + vendorShortName(v);
   if (isApiVendor(v)) return 'api | ' + vendorShortName(v);
-  return 'cc | ' + v;
+  return 'cc | ' + vendorShortName(v);
 }
 
 // ── 渐变填充工具 ──────────────────────────────────────────
@@ -1833,7 +1839,7 @@ function tierAvailabilityTitle(tier) {
   const rlInfo = tier.rate_limit || {};
   const state = String(cb.state || '').toUpperCase();
   const failures = Number(cb.failure_count) || 0;
-  const parts = [String(tier.name || '') + ' 的路由状态'];
+  const parts = [vendorShortName(String(tier.name || '')) + ' 的路由状态'];
   parts.push('熔断器 ' + ({ OPEN: '熔断', HALF_OPEN: '半开' }[state] || '正常') + (failures ? '（失败 ' + failures + ' 次）' : ''));
   if (rlInfo.is_rate_limited) parts.push('限速中，剩余 ' + Math.ceil(Number(rlInfo.remaining_seconds) || 0) + ' 秒');
   [tier.quota_guard, tier.weekly_quota_guard].forEach((g) => {
@@ -2049,7 +2055,9 @@ function _renderStatusRows() {
     const safeName = escapeHtml(tier.name || '');
     const meta = SUB_BY_TIER[tier.name];
     // Pointer Events 重排：仅需 data-vendor 定位；手柄是可聚焦按钮，键盘 ↑ / ↓ 与拖拽等价（无原生 draggable）
-    const handle = reorderable ? `<button type="button" class="drag-handle" title="拖拽或按 ↑ / ↓ 调整优先级" aria-keyshortcuts="ArrowUp ArrowDown" aria-label="调整 ${escapeHtml(meta ? meta.label : tier.name || '')} 的优先级：第 ${index + 1} 位，共 ${tiers.length} 个">⠿</button>` : '';
+    // data-vendor 用原字面量（拖拽 / 复位按名定位），可见文案用展示名
+    const displayName = escapeHtml(vendorShortName(tier.name || ''));
+    const handle = reorderable ? `<button type="button" class="drag-handle" title="拖拽或按 ↑ / ↓ 调整优先级" aria-keyshortcuts="ArrowUp ArrowDown" aria-label="调整 ${escapeHtml(meta ? meta.label : vendorShortName(tier.name || ''))} 的优先级：第 ${index + 1} 位，共 ${tiers.length} 个">⠿</button>` : '';
     const routeHTML = _tierZoneHTML(tier);
     if (!meta) {
       // 无订阅对应的 tier 行：只有路由区（可用状态），不出订阅区
@@ -2058,7 +2066,7 @@ function _renderStatusRows() {
         <div class="vendor-info">
           ${handle}
           <div class="vendor-avatar">${initial}</div>
-          <span class="vendor-name">${safeName}</span>
+          <span class="vendor-name">${displayName}</span>
         </div>
         <div class="vendor-badges tier-zone">
           ${routeHTML}
@@ -2424,7 +2432,7 @@ function _mcBuildRow(m) {
   const row = _mcEl('div', 'mc-row');
   row.setAttribute('role', 'listitem');
   row.dataset.key = _mcRowKey(m.vendor, m.model);
-  const vendor = _mcEl('span', 'mc-vendor', m.vendor);
+  const vendor = _mcEl('span', 'mc-vendor', vendorShortName(m.vendor));
   vendor.title = m.vendor;
   const model = _mcEl('span', 'mc-model-name', m.model);
   model.title = _mcRowKey(m.vendor, m.model);
@@ -2456,7 +2464,7 @@ function _mcUpdateRow(r, m) {
   r.m = m;   // 行缓存最近一次载荷：并行度改成功后用它就地重算，不等下一轮轮询
   const monitor = m.mode === 'monitor';
   r.row.classList.toggle('mc-monitor', monitor);
-  r.vendor.textContent = m.vendor;
+  r.vendor.textContent = vendorShortName(m.vendor);
   r.model.textContent = m.model;
   r.model.title = _mcRowKey(m.vendor, m.model);
   if (monitor) {
@@ -2475,7 +2483,7 @@ function _mcUpdateRow(r, m) {
     r.limit.style.display = '';
     r.unit.style.display = 'none';
     r.limit.querySelector('.mc-limit-val').textContent = limit;
-    r.limit.setAttribute('aria-label', m.vendor + '/' + m.model + ' 的并行度上限，当前 ' + limit + '，点击修改');
+    r.limit.setAttribute('aria-label', vendorShortName(m.vendor) + '/' + m.model + ' 的并行度上限，当前 ' + limit + '，点击修改');
     r.limit.setAttribute('data-limit', limit);
     r.limit.setAttribute('data-tier', m.vendor);
     r.limit.setAttribute('data-model', m.model);
@@ -2598,7 +2606,7 @@ function startLimitEdit(btn) {
   input.type = 'text';
   input.inputMode = 'numeric';
   input.className = 'mc-limit-input';
-  input.setAttribute('aria-label', tier + '/' + model + ' 的并行度上限（1 到 20 的整数）');
+  input.setAttribute('aria-label', vendorShortName(tier) + '/' + model + ' 的并行度上限（1 到 20 的整数）');
   input.value = oldVal;
   btn.style.display = 'none';
   btn.parentNode.insertBefore(input, btn.nextSibling);
@@ -2655,11 +2663,11 @@ function startLimitEdit(btn) {
       const row = _mcRows.get(_mcRowKey(tier, model));
       if (row && row.m && row.m.mode !== 'monitor') { row.m.limit = value; _mcUpdateRow(row, row.m); }
       mark('mc-limit-ok');
-      _mcAnnounce(tier + '/' + model + ' 的并行度已更新为 ' + value);
+      _mcAnnounce(vendorShortName(tier) + '/' + model + ' 的并行度已更新为 ' + value);
       fetchJSON('/api/status').then(function (status) { updateModelCalling(status); }).catch(function () {});
     }).catch(function () {
       mark('mc-limit-err');
-      _mcAnnounce(tier + '/' + model + ' 的并行度更新失败');
+      _mcAnnounce(vendorShortName(tier) + '/' + model + ' 的并行度更新失败');
     }).finally(function () {
       clearTimeout(timeoutId);
       inFlight = false;
@@ -2686,7 +2694,7 @@ function vendorPart(key) { return key.slice(0, key.indexOf('|')); }
 function formatVendorKeyLabel(key) {
   const v = vendorPart(key);
   if (isApiVendor(v)) return formatVendorLabel(v);
-  return key.slice(key.indexOf('|') + 1) + ' | ' + v;
+  return key.slice(key.indexOf('|') + 1) + ' | ' + vendorShortName(v);
 }
 
 // ── 按 tiers 顺序排序 vendor 列表（键可含 '|category' 后缀，按 vendor 部分定序）──
@@ -3199,7 +3207,7 @@ function formatCategories(cats) {
 function sessionVendorLabel(v, cats) {
   if (isApiVendor(v)) return formatVendorLabel(v);
   var list = (cats || '').split(',').map(function (c) { return c.trim(); }).filter(Boolean);
-  return (list.length === 1 ? list[0] : 'cc') + ' | ' + v;
+  return (list.length === 1 ? list[0] : 'cc') + ' | ' + vendorShortName(v);
 }
 function formatVendorTags(vendors, cats) {
   if (!vendors) return '–';

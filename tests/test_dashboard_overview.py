@@ -16,6 +16,7 @@ from tests.test_dashboard_subscription_card import (
     _extract_function,
     _inline_script,
     _run_node,
+    _vendor_name_sources,
 )
 
 _KPI_CARDS = (
@@ -517,6 +518,8 @@ def _mc_harness(script: str, body: str) -> str:
     return (
         "const assert = require('assert');\n"
         + _FAKE_DOM
+        + _vendor_name_sources(script)
+        + "\n"
         + _extract_block(
             script, "const _mcRows = new Map();", "var _mcPendingEdit = null;"
         )
@@ -556,7 +559,7 @@ def test_model_calling_rows_are_keyed_and_aligned(client: TestClient, tmp_path):
                 assert.deepStrictEqual(first.map((r) => r.dataset.key), ['zhipu/glm-4.6', 'zhipu/glm-4.5-air', 'anthropic/claude-sonnet-4-5', 'copilot/gpt-5']);
                 assert.ok(first.every((r) => r.getAttribute('role') === 'listitem'));
                 const glm = first[0];
-                assert.strictEqual(glm.querySelector('.mc-vendor').textContent, 'zhipu');
+                assert.strictEqual(glm.querySelector('.mc-vendor').textContent, 'Zhipu', 'visible vendor name is capitalized');
                 assert.strictEqual(glm.querySelector('.mc-model-name').textContent, 'glm-4.6');
                 assert.strictEqual(glm.querySelector('.mc-model-name').title, 'zhipu/glm-4.6');
                 assert.strictEqual(useText(glm), '4/10');
@@ -663,7 +666,7 @@ def test_model_calling_limit_edit_flow(client: TestClient, tmp_path):
                 hang();
                 let input = edit();
                 assert.strictEqual(inputs, 1);
-                assert.strictEqual(input.getAttribute('aria-label'), 'zhipu/glm-4.6 的并行度上限（1 到 20 的整数）');
+                assert.strictEqual(input.getAttribute('aria-label'), 'Zhipu/glm-4.6 的并行度上限（1 到 20 的整数）');
                 assert.strictEqual(input.value, '10');
                 assert.strictEqual(document.activeElement, input);
                 assert.strictEqual(btn.style.display, 'none');
@@ -710,7 +713,7 @@ def test_model_calling_limit_edit_flow(client: TestClient, tmp_path):
                   assert.strictEqual(puts.length, 1);
                   // 播报节点来自模板（属性由 HTML 接线测试断言）
                   assert.strictEqual(live, byId['mc-live']);
-                  assert.strictEqual(live.textContent, 'zhipu/glm-4.6 的并行度已更新为 12');
+                  assert.strictEqual(live.textContent, 'Zhipu/glm-4.6 的并行度已更新为 12');
                   assert.ok(!btn.classList.contains('mc-limit-ok'), '静态色标 1.5 秒后清除');
 
                   // Esc：不提交，值不变
@@ -748,7 +751,7 @@ def test_model_calling_limit_edit_flow(client: TestClient, tmp_path):
                     assert.strictEqual(btn.querySelector('.mc-limit-val').textContent, '12');
                     assert.ok(btn.classList.contains('mc-limit-err') && !_mcEditing);
                     advance(2000);
-                    assert.strictEqual(live.textContent, 'zhipu/glm-4.6 的并行度更新失败');
+                    assert.strictEqual(live.textContent, 'Zhipu/glm-4.6 的并行度更新失败');
 
                     // PUT 悬住：8 秒兜底解除编辑态，标红，焦点回到按钮；迟到的成功不再改动这一行
                     puts.length = 0;
@@ -767,7 +770,7 @@ def test_model_calling_limit_edit_flow(client: TestClient, tmp_path):
                       return tick().then(() => {
                         assert.strictEqual(btn.querySelector('.mc-limit-val').textContent, '12');
                         advance(2000);
-                        assert.strictEqual(live.textContent, 'zhipu/glm-4.6 的并行度更新失败');
+                        assert.strictEqual(live.textContent, 'Zhipu/glm-4.6 的并行度更新失败');
                         console.log('mc edit harness OK');
                       });
                     });
@@ -813,7 +816,7 @@ def test_model_calling_limit_edit_hands_off_to_next_row(client: TestClient, tmp_
                 return tick().then(() => {
                   const inputB = inputOf(btnB);
                   assert.ok(inputB, 'A 提交完成后接着打开 B');
-                  assert.strictEqual(inputB.getAttribute('aria-label'), 'zhipu/glm-4.5-air 的并行度上限（1 到 20 的整数）');
+                  assert.strictEqual(inputB.getAttribute('aria-label'), 'Zhipu/glm-4.5-air 的并行度上限（1 到 20 的整数）');
                   assert.strictEqual(document.activeElement, inputB);
                   assert.strictEqual(_mcPendingEdit, null);
                   assert.ok(_mcEditing, 'B 进入编辑，整张表仍是编辑中');

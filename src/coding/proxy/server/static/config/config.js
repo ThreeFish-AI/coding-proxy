@@ -105,6 +105,16 @@
     for (var i = parts.length; i > 0; i--) out.push(parts.slice(0, i).join('.'));
     return out;
   }
+  // 展示名：vendor 类型字面量（anthropic / zhipu …）在界面上一律首字母大写，品牌有自己的
+  // 大小写写法时以品牌为准（OpenAI / MiniMax）；配置键、URL、data-* 与保存载荷仍用原字面量。
+  // 品牌表与 Dashboard Overview 的 vendorShortName 保持一致，新增 vendor 时两处同步
+  var BRAND_NAME = { openai: 'OpenAI', minimax: 'MiniMax' };
+  function prettyName(t) {
+    if (t === null || t === undefined) return t;
+    var s = String(t);
+    if (BRAND_NAME[s]) return BRAND_NAME[s];
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
   function pillOf(path) {
     var head = String(path || '').split('.')[0];
     if (head === 'antigravity_gateway') return 'clients';  // Antigravity 配置节并入 Clients pill 展示
@@ -205,6 +215,21 @@
     return (vendors || []).filter(function (v) { return v.enabled !== false; }).map(function (v) { return v.vendor; });
   }
   function pricingKey(e) { return (e && e.vendor) + '\u0000' + (e && e.model); }
+  // 某 vendor 的定价行（空 vendor 名归为 ''，界面叫 Unassigned）
+  function pricingRowsOf(list, v) {
+    return (Array.isArray(list) ? list : []).filter(function (r) { return isObj(r) && String(r.vendor || '') === v; });
+  }
+  // Models 页子页签清单：有定价行（工作副本 ∪ 已保存 ∪ 包内默认）的 vendor，按 Vendors 页顺序
+  // （tiers enum）在前、其余按出现顺序在后；一张表都没有时退回全部 vendor 类型，便于按 vendor 添加
+  function pricingVendorList(work, base, defaults, types) {
+    var seen = {}, order = [];
+    var touch = function (v) { v = String(v || ''); if (!seen[v]) { seen[v] = true; order.push(v); } };
+    [work, base, defaults].forEach(function (l) { (Array.isArray(l) ? l : []).forEach(function (r) { if (isObj(r)) touch(r.vendor); }); });
+    var known = types || [], typed = known.filter(function (t) { return seen[t]; });
+    var rest = order.filter(function (v) { return known.indexOf(v) < 0; });
+    var out = typed.concat(rest);
+    return out.length ? out : known.slice();
+  }
   function newDefaultRows(current, defaults) {
     var seen = {};
     (current || []).forEach(function (e) { seen[pricingKey(e)] = true; });
@@ -260,10 +285,10 @@
         if (oa.join('\u0000') !== ob.join('\u0000') && oa.slice().sort().join('\u0000') === ob.slice().sort().join('\u0000')) {
           open(o.sectionLabel(s)).push({ path: 'vendors', label: '顺序', before: oa.join(' → '), after: ob.join(' → ') });
         }
-        Object.keys(a).concat(Object.keys(b).filter(function (t) { return !(t in a); })).forEach(function (t) {
-          var rows = open(o.sectionLabel(s) + ' › ' + t);
-          if (!a[t]) rows.push({ path: 'vendors.' + t, label: t, before: '', after: '', added: true });
-          else if (!b[t]) rows.push({ path: 'vendors.' + t, label: t, before: '', after: '', removed: true });
+          Object.keys(a).concat(Object.keys(b).filter(function (t) { return !(t in a); })).forEach(function (t) {
+          var rows = open(o.sectionLabel(s) + ' › ' + prettyName(t));
+          if (!a[t]) rows.push({ path: 'vendors.' + t, label: prettyName(t), before: '', after: '', added: true });
+          else if (!b[t]) rows.push({ path: 'vendors.' + t, label: prettyName(t), before: '', after: '', removed: true });
           else diffLeaves(a[t], b[t], 'vendors.' + t, rows, o);
         });
         return;
@@ -311,7 +336,8 @@
     parsePrice: parsePrice, entryCurrency: entryCurrency, priceText: priceText, withCurrency: withCurrency,
     locToPath: locToPath, pathCandidates: pathCandidates, pillOf: pillOf, dirtySections: dirtySections,
     countChangedFields: countChangedFields, buildPayload: buildPayload, predictClearedSecrets: predictClearedSecrets,
-    movedOpenIndex: movedOpenIndex,
+    movedOpenIndex: movedOpenIndex, prettyName: prettyName,
+    pricingRowsOf: pricingRowsOf, pricingVendorList: pricingVendorList,
     effectiveChain: effectiveChain, newDefaultRows: newDefaultRows, pricingMergeRows: pricingMergeRows,
     changedRows: changedRows, saveImpact: saveImpact,
   };
@@ -322,7 +348,8 @@
   var TOKEN_KEY = 'coding-proxy.admin-token';
   // 一级页签顺序：Vendors › Models › Clients › Sessions › Failover › System。
   // tiers 与 model_mapping 不是一级页签：tiers 是 Vendors 的首个子页签，
-  // model_mapping 按 vendor scope 拆到各 vendor 子页签（General 与 Circuit Breaker 之间）
+  // model_mapping 按 vendor scope 拆到各 vendor 子页签（General 与 Circuit Breaker 之间）；
+  // Models（pricing）按 vendor 拆成子页签，每个 vendor 一张独立定价表
   var PILLS = [
     ['vendors', 'Vendors'], ['pricing', 'Models'], ['clients', 'Clients'], ['session_policies', 'Sessions'],
     ['failover', 'Failover'], ['system', 'System'],
@@ -336,7 +363,7 @@
   };
   var S = {
     root: null, token: null, view: null, base: {}, work: {}, ops: {}, errors: [], notice: null,
-    pill: 'vendors', vendor: null, client: null, sec: null, expanded: {}, loaded: false, saving: false, readonly: false,
+    pill: 'vendors', vendor: null, client: null, modelVendor: null, sec: null, expanded: {}, loaded: false, saving: false, readonly: false,
     specs: [], specMap: {}, schema: { fields: {}, groups: {} },
     retryOnly: null, fatalText: null,
     confirming: false, focus: null, focusTo: null, focusRemap: null, newRow: null, undo: null, live: null,
@@ -388,6 +415,10 @@
   // Models 页「隐藏已下线」是浏览习惯，不是配置：按浏览器记忆，不进 payload
   var HIDE_KEY = 'coding-proxy.config-hide-offline';
   function hideOfflinePref() { try { return window.localStorage.getItem(HIDE_KEY) === '1'; } catch (e) { return false; } }
+  function setHideOffline(v) {
+    S.hideOffline = v;
+    try { window.localStorage.setItem(HIDE_KEY, v ? '1' : '0'); } catch (e) { /* 存储不可用时仅本次会话生效 */ }
+  }
   function storageSet(v) {
     try { if (v) window.localStorage.setItem(TOKEN_KEY, v); else window.localStorage.removeItem(TOKEN_KEY); } catch (e) { /* 存储不可用时仅保留内存态 */ }
   }
@@ -591,11 +622,14 @@
     S.focusTo = function () { return S.root.querySelector('.cfg-subpills .range-btn[data-vendor="' + cat + '"]'); };
     rerender();
   }
+  // 二级页签的当前项：Vendors 页是 S.vendor，Models 页是 S.modelVendor（Clients 走 goClient）
+  function subOf(name) { return name === 'pricing' ? S.modelVendor : S.vendor; }
   function goPill(name, vendor) {
-    var ctx = name + ':' + (vendor || (name === S.pill ? S.vendor : null));
-    if (ctx !== S.pill + ':' + S.vendor) S.sec = null;  // 切换一级/二级上下文时三级页签回到首个
+    var has = vendor !== undefined && vendor !== null;  // Models 的 Unassigned 页签键是 ''，不能按假值当成「未传」
+    var ctx = name + ':' + (has ? vendor : (name === S.pill ? subOf(name) : null));
+    if (ctx !== S.pill + ':' + subOf(name)) S.sec = null;  // 切换一级/二级上下文时三级页签回到首个
     S.pill = name;
-    if (vendor) S.vendor = vendor;
+    if (has) { if (name === 'pricing') S.modelVendor = vendor; else S.vendor = vendor; }
     syncUrl();
     // 整页重绘后焦点落到新的激活项，而不是掉回 body
     var sel = vendor ? '.cfg-subpills .range-btn[data-vendor="' + vendor + '"]' : '.cfg-pills .range-btn[data-pill="' + name + '"]';
@@ -603,10 +637,9 @@
     rerender();
   }
   // ── 三级子页签（二级页签内的模块导航） ──────────────────────
-  // 一级 pill › 二级（Vendors 的 Tiers/vendor、Clients 的客户端）› 三级（vendor 的 General /
+  // 一级 pill › 二级（Vendors 的 Tiers/vendor、Models 的 vendor、Clients 的客户端）› 三级（vendor 的 General /
   // Model Mapping / Circuit Breaker…、Sessions 的 Policies / Bindable Models…、System 的
   // Server / Logging…）。单模块不出页签；S.sec 为当前三级 id，切换上下文时复位。
-  function prettyName(t) { return t ? t.charAt(0).toUpperCase() + t.slice(1) : t; }
   function sectionTabs(items, label) {
     if (items.length < 2) return { el: null, active: items[0] ? items[0].id : null };
     var ids = items.map(function (i) { return i.id; });
@@ -637,9 +670,11 @@
   // URL 体系（唯一入口，无旧链接兼容层）：
   //   ?tab=config&section=<pill>            一级页签：vendors | models | clients | session_policies | failover | system
   //   ?tab=config&section=vendors.<sub>     Vendors 子页签：tiers | native_api | <vendor 名>
+  //   ?tab=config&section=models.<vendor>    Models 子页签：<vendor 名>（定价表按 vendor 拆分）
   //   ?tab=config&section=clients.<cat>     Clients 子页签：<client category> | antigravity_gateway
-  //   末段再带 .<sec>                      三级子页签：general | model_mapping | policies | server …
-  // URL 段名与页签文案一致：配置键 pricing 的页签叫 Models，URL 写 models（读取时仍接受 pricing）
+  // 末段再带 .<sec>                      三级子页签：general | model_mapping | policies | server …
+  // URL 段名与页签文案一致：配置键 pricing 的页签叫 Models，URL 写 models（读取时仍接受 pricing）；
+  // vendor 段用配置字面量（anthropic / zhipu），不用展示名
   var URL_NAME = { pricing: 'models' };
   var PILL_BY_URL = {};
   Object.keys(URL_NAME).forEach(function (k) { PILL_BY_URL[URL_NAME[k]] = k; });
@@ -648,6 +683,7 @@
       var url = new URL(window.location.href);
       var sec = URL_NAME[S.pill] || S.pill;
       if (S.pill === 'vendors' && S.vendor) sec = 'vendors.' + S.vendor;
+      else if (S.pill === 'pricing' && S.modelVendor) sec = 'models.' + S.modelVendor;
       else if (S.pill === 'clients' && S.client) sec = 'clients.' + S.client;
       if (S.sec) sec += '.' + S.sec;
       url.searchParams.set('section', sec);
@@ -661,6 +697,7 @@
       if (!PILLS.some(function (p) { return p[0] === parts[0]; })) return;  // 未知 section 走默认页签
       S.pill = parts[0];
       if (parts[1] && parts[0] === 'vendors') S.vendor = parts[1];
+      if (parts[1] && parts[0] === 'pricing') S.modelVendor = parts[1];
       if (parts[1] && parts[0] === 'clients') S.client = parts[1];
       S.sec = parts[2] || null;
     } catch (e) { /* ignore */ }
@@ -793,7 +830,7 @@
       var opts = (sp.enum || []).slice();
       if (v !== undefined && v !== null && opts.indexOf(v) < 0) opts.push(v);
       return h('select', { id: id, class: 'cfg-input', disabled: dis, onchange: function (e) { b.set(e.target.value); } },
-        opts.map(function (o) { return h('option', { value: o, text: b.optLabel ? b.optLabel(o) : o, selected: o === v }); }));
+        opts.map(function (o) { return h('option', { value: o, text: b.optLabel ? b.optLabel(o) : enumLabel(sp, o), selected: o === v }); }));
     }
     if (sp.widget === 'list') return listWidget(sp, b, id, dis);
     if (sp.widget === 'map') return mapWidget(sp, b, id, dis);
@@ -803,6 +840,9 @@
       value: v === null || v === undefined ? '' : String(v), oninput: function (e) { b.set(e.target.value); },
     });
   }
+  // vendor 枚举（tiers / *.vendors / *.tiers）的选项文案用展示名，值仍为字面量
+  function isVendorEnum(sp) { return /(^|\.)(vendors?|tiers)$/.test(String(sp.path || '')); }
+  function enumLabel(sp, o) { return isVendorEnum(sp) ? prettyName(o) : o; }
   function listWidget(sp, b, id, dis) {
     var wrap = h('div', { class: 'cfg-chips' });
     var numeric = /status_codes$/.test(sp.path);
@@ -832,7 +872,7 @@
         var left = sp.enum.filter(function (o) { return cur().indexOf(o) < 0; });
         wrap.appendChild(h('select', {
           id: id, class: 'cfg-input cfg-chip-add', onchange: function (e) { if (e.target.value) commit(cur().concat([e.target.value])); },
-        }, [h('option', { value: '', text: '+ 添加' })].concat(left.map(function (o) { return h('option', { value: o, text: o }); }))));
+        }, [h('option', { value: '', text: '+ 添加' })].concat(left.map(function (o) { return h('option', { value: o, text: enumLabel(sp, o) }); }))));
       } else {
         wrap.appendChild(h('input', {
           id: id, type: 'text', class: 'cfg-input cfg-chip-add', placeholder: '输入后回车添加', spellcheck: 'false',
@@ -1280,8 +1320,8 @@
     if (t !== 'anthropic' && !scoped) badges.push(badge('No scoped mapping', 'warn', '没有仅作用于该 vendor 的 model_mapping 规则，请求模型名可能被通用规则映射'));
     return h('div', { class: 'cfg-vendor-head' }, [
       sectionHead(prettyName(t), null, S.readonly ? [] : [
-        btn('恢复默认', function () { resetVendor(t); }, 'cfg-btn-sm', { title: '把该 vendor 改回包内默认参数（保存后生效）', 'aria-label': '恢复默认（' + t + '）' }),
-        btn('移除', function () { removeVendor(t); }, 'cfg-btn-sm cfg-btn-danger', { title: '从配置中移除该 vendor（同时移出 tiers）', 'aria-label': '移除 ' + t }),
+        btn('恢复默认', function () { resetVendor(t); }, 'cfg-btn-sm', { title: '把该 vendor 改回包内默认参数（保存后生效）', 'aria-label': '恢复默认（' + prettyName(t) + '）' }),
+        btn('移除', function () { removeVendor(t); }, 'cfg-btn-sm cfg-btn-danger', { title: '从配置中移除该 vendor（同时移出 tiers）', 'aria-label': '移除 ' + prettyName(t) }),
       ]),
       h('div', { class: 'cfg-badges' }, badges),
     ]);
@@ -1304,20 +1344,20 @@
     if (deepEqual(findVendor(S.work.vendors, t), v)) return;
     var run = function () { replaceVendor(t, v); };
     if ((S.view.vendor_overrides || []).indexOf(t) < 0) { run(); return; }
-    askConfirm({ title: '恢复默认？', body: t + ' 有已保存的自定义参数，恢复默认后会在保存时被替换（保存前可用「放弃修改」找回）。', confirmText: '恢复默认', danger: true }, run);
+    askConfirm({ title: '恢复默认？', body: prettyName(t) + ' 有已保存的自定义参数，恢复默认后会在保存时被替换（保存前可用「放弃修改」找回）。', confirmText: '恢复默认', danger: true }, run);
   }
   // 移除 vendor：总是确认（会同时移出 tiers 链路）；保存栏给单级「撤销」
   function removeVendor(t) {
     var pos = effectiveChain(S.work.tiers, S.work.vendors).indexOf(t);
     askConfirm({
-      title: '移除 ' + t + '？',
-      body: '将从配置中移除 ' + t + (pos >= 0 ? '，并移出 Tiers 链路（当前 Tier #' + (pos + 1) + '）' : '') + '。已保存的密钥不会删除，重新添加后仍可用。',
+      title: '移除 ' + prettyName(t) + '？',
+      body: '将从配置中移除 ' + prettyName(t) + (pos >= 0 ? '，并移出 Tiers 链路（当前 Tier #' + (pos + 1) + '）' : '') + '。已保存的密钥不会删除，重新添加后仍可用。',
       confirmText: '移除', danger: true,
     }, function () {
       var list = S.work.vendors || [], i = -1;
       list.forEach(function (x, k) { if (x.vendor === t) i = k; });
       if (i < 0) return;
-      S.undo = { kind: 'vendor', section: 'vendors', label: '已移除 vendor ' + t, index: i, vendor: clone(list[i]), tierIndex: Array.isArray(S.work.tiers) ? S.work.tiers.indexOf(t) : -1 };
+      S.undo = { kind: 'vendor', section: 'vendors', label: '已移除 vendor ' + prettyName(t), index: i, vendor: clone(list[i]), tierIndex: Array.isArray(S.work.tiers) ? S.work.tiers.indexOf(t) : -1 };
       S.work.vendors = list.filter(function (x) { return x.vendor !== t; });
       if (Array.isArray(S.work.tiers)) S.work.tiers = S.work.tiers.filter(function (x) { return x !== t; });
       changed();
@@ -1347,7 +1387,7 @@
       return h('tr', { 'data-path': 'tiers.' + t }, [
         inChain ? orderCell(chain, i, move) : h('td'),
         h('td', {}, h('input', {
-          type: 'checkbox', class: 'cfg-check', checked: inChain, disabled: S.readonly || !v, 'aria-label': 'In chain: ' + t,
+          type: 'checkbox', class: 'cfg-check', checked: inChain, disabled: S.readonly || !v, 'aria-label': 'In chain: ' + prettyName(t),
           onchange: function (e) { setChain(e.target.checked ? chain.concat([t]) : chain.filter(function (x) { return x !== t; })); },
         })),
         h('td', { class: 'cfg-trunc' }, h('button', { type: 'button', class: 'cfg-link', text: prettyName(t), onclick: function () { goPill('vendors', t); } })),
@@ -1377,24 +1417,50 @@
         { label: 'Pattern', w: '--col-pattern', mono: true, text: function (r) { return r.pattern; } },
         { label: 'Target', w: '--col-target', text: function (r) { return r.target; } },
         { label: 'Regex', w: '--col-bool', text: function (r) { return r.is_regex ? 'Yes' : 'No'; } },
-        { label: 'Vendor Scope', w: '--col-list', text: function (r) { return r.vendors && r.vendors.length ? r.vendors : 'All'; } },
+        { label: 'Vendor Scope', w: '--col-list', text: function (r) { return (r.vendors || []).map(prettyName); } },
       ],
       fields: function (i) { return itemFields(['model_mapping'], i, ['pattern', 'target', 'is_regex', 'vendors']); },
       blank: function () { return { pattern: '', target: '', is_regex: false, vendors: vendor ? [vendor] : [] }; },
     };
     if (vendor) {
       o.filter = function (r) { return mappingShownIn(r, vendor); };
-      o.before = [h('p', { class: 'cfg-note', text: '只列作用域为 All 或点名 ' + vendor + ' 的规则（与全局 Model Mapping 同一份数据，原位编辑）；新规则默认作用域为 ' + vendor + '。' })];
+      o.before = [h('p', { class: 'cfg-note', text: '只列作用域为 All 或点名 ' + prettyName(vendor) + ' 的规则（与全局 Model Mapping 同一份数据，原位编辑）；新规则默认作用域为 ' + prettyName(vendor) + '。' })];
     }
     return listBlock(o);
   }
 
 
+  // ── Models（pricing）：按 vendor 拆成子页签，每个 vendor 一张独立定价表 ──
+  // 表与全局是同一份数组（过滤视图原位回填，见 listBlock o.filter）；子页签顺序见 pricingVendorList；
+  // 新增行默认归当前 vendor；展开状态按 vendor 记（key = pricing@<vendor>）
+  var UNASSIGNED = 'Unassigned';  // 空 vendor 名的定价行（历史数据）的归属页签名
+  function modelTabLabel(v) { return v ? prettyName(v) : UNASSIGNED; }
+  function modelTabs() { return pricingVendorList(S.work.pricing, S.base.pricing, S.view.defaults.pricing, vendorTypes()); }
+  function pricingVendorDirty(v) { return !deepEqual(pricingRowsOf(S.base.pricing, v), pricingRowsOf(S.work.pricing, v)); }
+  function pricingVendorErr(v) {
+    return S.errors.some(function (e) {
+      var p = locToPath(e.loc), m = /^pricing\.(\d+)/.exec(p);
+      if (!m) return false;
+      var row = (S.work.pricing || S.base.pricing || [])[Number(m[1])];
+      return row && String(row.vendor || '') === v;
+    });
+  }
   RENDER.pricing = function (body) {
+    var tabs = modelTabs(), cur = S.modelVendor;
+    if (tabs.indexOf(cur) < 0) { cur = S.modelVendor = tabs[0] || null; syncUrl(); }  // 粘滞的 vendor 已无定价行：URL 跟着纠正
+    var all = S.work.pricing || [];
+    var mine = pricingRowsOf(all, cur);
     var fresh = pricingMergeRows(S.view.overridden, S.base.pricing, S.work.pricing, S.view.defaults.pricing);
-    var before = [h('p', { class: 'cfg-note', text: '单价单位为每百万 token；修改后历史用量成本按新价格重算。行序即表内顺序，可拖拽或用 ↑ / ↓ 调整。定价行不可删除：退役模型请下线（不进 Model Bind 下拉，已绑会话保留，成本照常计价）；下线按模型名匹配 Model Bind 目录，忽略日期快照后缀与 . / - 写法差异，同名模型任一行下线即下线。' })];
+    body.appendChild(h('div', { class: 'cfg-subpills', role: 'group', 'aria-label': 'Models by vendor' }, tabs.map(function (v) {
+      return h('button', {
+        type: 'button', class: 'range-btn' + (v === cur ? ' active' : '') + (pricingVendorDirty(v) ? ' cfg-has-dot' : '') + (pricingVendorErr(v) ? ' cfg-has-err' : ''),
+        text: modelTabLabel(v), 'data-vendor': v, 'aria-current': v === cur ? 'true' : null, title: modelTabLabel(v) + ' 的定价表',
+        onclick: function () { goPill('pricing', v); },
+      });
+    })));
+    var before = [h('p', { class: 'cfg-note', text: '每个 vendor 一个子页签，表内只列 ' + modelTabLabel(cur) + ' 的定价。单价单位为每百万 token；修改后历史用量成本按新价格重算。行序即表内顺序，可拖拽或用 ↑ / ↓ 调整。定价行不可删除：退役模型请下线（不进 Model Bind 下拉，已绑会话保留，成本照常计价）；下线按模型名匹配 Model Bind 目录，忽略日期快照后缀与 . / - 写法差异，同名模型任一行下线即下线。' })];
     if (fresh.length && !S.readonly) {
-      before.push(banner('info', '包内默认定价中有 ' + fresh.length + ' 行不在已保存的定价表中（定价表已覆盖默认值，不会自动合入）',
+      before.push(banner('info', '包内默认定价中有 ' + fresh.length + ' 行不在已保存的定价表中（定价表已覆盖默认值，不会自动合入；合并后各归其 vendor 子页签）',
         [btn('合并', function () { S.work.pricing = (S.work.pricing || []).concat(clone(fresh)); changed(); rerender(); }, 'cfg-btn-sm')]));
     }
     var price = function (f) { return function (r) { return r[f] === undefined ? '0' : fmtVal(r[f]); }; };
@@ -1414,18 +1480,17 @@
       changed();
       rerender();
     }, 'cfg-btn-sm', { title: '默认行恢复包内默认价格，自定义行保留（pricing 行不可删除）' });
-    // 「隐藏已下线」只影响本页视图（过滤视图，下标原位回填），按浏览器记忆，不是配置
-    var offlineCount = (S.work.pricing || []).filter(function (r) { return r.online === false; }).length;
+    // 「隐藏已下线」只影响本页视图（过滤视图，下标原位回填），按浏览器记忆，不是配置；计数按当前 vendor
+    var offlineCount = mine.filter(function (r) { return r.online === false; }).length;
     var hideBtn = btn(S.hideOffline ? '显示已下线（' + offlineCount + '）' : '隐藏已下线', function () {
-      S.hideOffline = !S.hideOffline;
-      try { window.localStorage.setItem(HIDE_KEY, S.hideOffline ? '1' : '0'); } catch (e) { /* 存储不可用时仅本次会话生效 */ }
-      S.expanded.pricing = null;  // 展开下标是过滤视图内的下标，视图变了就收起
+      setHideOffline(!S.hideOffline);
+      S.expanded['pricing@' + cur] = null;  // 展开下标是过滤视图内的下标，视图变了就收起
       rerender();
     }, 'cfg-btn-sm', { 'aria-pressed': S.hideOffline ? 'true' : 'false', title: S.hideOffline ? '显示 online=false 的定价行' : '收起 online=false 的定价行（不影响保存内容与 Model Bind）' });
     body.appendChild(listBlock({
-      key: 'pricing', parts: ['pricing'], specPath: 'pricing', title: 'Pricing', ordered: true, before: before,
+      key: 'pricing@' + cur, parts: ['pricing'], specPath: 'pricing', title: 'Pricing', ordered: true, before: before,
       actions: S.readonly ? [hideBtn] : [restoreBtn, hideBtn],
-      filter: S.hideOffline ? function (r) { return r.online !== false; } : null,
+      filter: function (r) { return String(r.vendor || '') === cur && (!S.hideOffline || r.online !== false); },
       deletable: function (item, i) { return !savedRow(i); },
       rowActions: function (item, i) {
         if (S.readonly || !savedRow(i)) return null;
@@ -1439,7 +1504,7 @@
         }, 'cfg-btn-sm', { title: off ? '重新进入 Model Bind 下拉，新绑定可用' : '不进 Model Bind 下拉；已绑会话保留，成本照常计价' })];
       },
       cols: [
-        { label: 'Vendor', w: '--col-vendor', text: function (r) { return r.vendor; } },
+        { label: 'Vendor', w: '--col-vendor', text: function (r) { return prettyName(r.vendor); } },
         { label: 'Model', w: '--col-model', mono: true, text: function (r) { return r.model; } },
         { label: 'Currency', w: '--col-currency', text: entryCurrency },
         { label: 'Status', w: '--col-bool', text: function (r) { return r.online === false ? 'Offline' : 'Online'; } },
@@ -1478,7 +1543,7 @@
           };
         }));
       },
-      blank: function () { return { vendor: '', model: '', input_cost_per_mtok: '$0.0', output_cost_per_mtok: '$0.0', cache_write_cost_per_mtok: '$0.0', cache_read_cost_per_mtok: '$0.0' }; },
+      blank: function () { return { vendor: cur || '', model: '', input_cost_per_mtok: '$0.0', output_cost_per_mtok: '$0.0', cache_write_cost_per_mtok: '$0.0', cache_read_cost_per_mtok: '$0.0' }; },
     }));
   };
 
@@ -1491,7 +1556,7 @@
       if (!byGroup[g]) { byGroup[g] = []; order.push(g); }
       byGroup[g].push(field(sp, bindRoot(sp.path.split('.'))));
     });
-    // 三级页签：按 provider（Openai / Gemini / Anthropic）
+    // 三级页签：按 provider（OpenAI / Gemini / Anthropic）
     var tabs = sectionTabs(order.map(function (g) {
       return { id: g, label: prettyName(g), dot: secDirty('native_api.' + g), err: secErr('native_api.' + g) };
     }), 'Native API providers');
@@ -1551,7 +1616,7 @@
         title: 'Title Bindings', ordered: true,
         cols: [
           { label: 'Prefix', w: '--col-pattern', mono: true, text: function (r) { return r.prefix; } },
-          { label: 'Vendor', w: '--col-vendor', text: function (r) { return r.vendor; } },
+          { label: 'Vendor', w: '--col-vendor', text: function (r) { return prettyName(r.vendor); } },
         ],
         fields: function (i) { return itemFields(parts.concat(['title_vendor_bindings']), i, ['prefix', 'vendor']); },
         blank: function () { return { prefix: '', vendor: '' }; },
@@ -1810,20 +1875,24 @@
     for (var i = 0; i < PILLS.length; i++) if (PILLS[i][0] === s) return PILLS[i][1];
     return s;
   }
-  // 待保存范围的可读名称：vendors 细到具体 vendor，其余用 pill 名
+  // 待保存范围的可读名称：vendors / pricing 细到具体 vendor，其余用 pill 名
   function scopeText() {
     return affectedSections().map(function (s) {
       if (s === 'model_mapping') {  // 拆到各 vendor 子页签：点名涉及的 vendor（全部 vendor 都涉及 = All）
-        var vs = vendorTypes().filter(function (t) { return mappingDirtyFor(t); });
-        var who = vs.length === vendorTypes().length ? 'All' : vs.slice(0, 3).join('、') + (vs.length > 3 ? ' 等' : '');
+        var mv = vendorTypes().filter(function (t) { return mappingDirtyFor(t); });
+        var who = mv.length === vendorTypes().length ? 'All' : mv.slice(0, 3).map(prettyName).join('、') + (mv.length > 3 ? ' 等' : '');
         return 'Vendors › Model Mapping' + (who ? '（' + who + '）' : '');
+      }
+      if (s === 'pricing') {  // 拆到各 vendor 子页签：点名有改动的 vendor
+        var pv = modelTabs().filter(pricingVendorDirty);
+        return sectionLabel(s) + (pv.length ? ' › ' + pv.slice(0, 3).map(modelTabLabel).join('、') + (pv.length > 3 ? ' 等 ' + pv.length + ' 个' : '') : '');
       }
       if (s !== 'vendors') return sectionLabel(s);
       var seen = {};
       var vs = (S.base.vendors || []).concat(S.work.vendors || []).map(function (v) { return v.vendor; })
         .filter(function (t) { return !seen[t] && (seen[t] = true) && vendorDirty(t); });
       activeOps(S.ops).forEach(function (p) { var m = /^vendors\.([^.]+)\./.exec(p); if (m && vs.indexOf(m[1]) < 0) vs.push(m[1]); });
-      return vs.length ? 'Vendors › ' + vs.slice(0, 3).join('、') + (vs.length > 3 ? ' 等 ' + vs.length + ' 个' : '') : 'Vendors';
+      return vs.length ? 'Vendors › ' + vs.slice(0, 3).map(prettyName).join('、') + (vs.length > 3 ? ' 等 ' + vs.length + ' 个' : '') : 'Vendors';
     }).join('、');
   }
   function renderSaveBar() { var bar = h('div', { class: 'cfg-savebar', role: 'region', 'aria-label': 'Save changes' }); fillSaveBar(bar); return bar; }
@@ -1921,6 +1990,19 @@
     S.sec = secForPath(path);
     if (/^\d+$/.test(parts[1])) S.expanded[parts[0]] = Number(parts[1]);
     if (parts[0] === 'session_policies' && /^\d+$/.test(parts[2])) S.expanded[parts[1] === 'policies' ? 'policies' : 'bindings'] = Number(parts[2]);
+    // 定位行按 vendor 拆表：先切到该行 vendor 的子页签，展开下标是过滤视图内的下标（隐藏已下线会遮住出错行，先恢复显示）
+    if (parts[0] === 'pricing' && /^\d+$/.test(parts[1])) {
+      var row = (S.work.pricing || S.base.pricing || [])[Number(parts[1])];
+      if (row) {
+        var v = String(row.vendor || '');
+        if (modelTabs().indexOf(v) < 0) v = null;
+        if (S.hideOffline && row.online === false) setHideOffline(false);
+        S.modelVendor = v || modelTabs()[0] || null;
+        var view = (S.work.pricing || []).filter(function (r) { return String(r.vendor || '') === S.modelVendor && (!S.hideOffline || r.online !== false); });
+        S.expanded['pricing@' + S.modelVendor] = view.indexOf(row);
+        delete S.expanded.pricing;
+      }
+    }
     rerender();
     var el = S.root.querySelector('.cfg-invalid');
     if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center' });
@@ -1959,12 +2041,12 @@
   }
   function labelOf(path) {
     var parts = String(path).split('.'), sp = specFor(path);
-    if (parts[0] === 'vendors') return (sp ? sp.label : parts[parts.length - 1]) + '（' + parts[1] + '）';
+    if (parts[0] === 'vendors') return (sp ? sp.label : parts[parts.length - 1]) + '（' + prettyName(parts[1]) + '）';
     return sp ? sp.label : parts[parts.length - 1];
   }
   function rowTitleOf(sec, row) {
     var ks = ROW_KEY[sec] || [], sub = sec.split('.').slice(1);
-    return (sub.length ? sub.join(' › ') + ' › ' : '') + (ks.length ? ks.map(function (k) { return String(row[k]); }).join(' / ') : fmtVal(row));
+    return (sub.length ? sub.join(' › ') + ' › ' : '') + (ks.length ? ks.map(function (k) { return k === 'vendor' ? prettyName(row[k]) : String(row[k]); }).join(' / ') : fmtVal(row));
   }
   // 保存后果清单：每一项都来自可预判的运行时状态或本次载荷；非空才弹确认框
   function saveImpactList(payload, status) {
@@ -1985,12 +2067,12 @@
       if (it.code === 'secrets') return '密钥：' + l(it.paths.map(function (p) { var op = payload.secret_ops[p]; return op.op === 'set' ? '设置 ' + labelOf(p) : op.op === 'clear' ? '清空 ' + labelOf(p) : labelOf(p) + ' 改用环境变量 ' + ((S.view.secrets[p] || {}).default_env || ''); }));
       if (it.code === 'cleared') return '目标地址已变更，保存后将清空密钥（需重新设置）：' + l(it.paths.map(labelOf));
       if (it.code === 'inflight') return it.n + ' 个请求正在进行，会在旧实例上完成后切到新配置';
-      if (it.code === 'breaker') return '熔断状态将重置：' + l(it.names);
-      if (it.code === 'ratelimit') return '限流状态将重置：' + l(it.names);
-      if (it.code === 'quota') return '配额超限状态将按用量数据库重建：' + l(it.names);
+      if (it.code === 'breaker') return '熔断状态将重置：' + l(it.names.map(prettyName));
+      if (it.code === 'ratelimit') return '限流状态将重置：' + l(it.names.map(prettyName));
+      if (it.code === 'quota') return '配额超限状态将按用量数据库重建：' + l(it.names.map(prettyName));
       if (it.code === 'tiers') return '运行中的优先级与保存的 Tiers 不同，保存后以 Tiers 为准';
       if (it.code === 'pending') return '上次保存后尚未生效的 section 会一并生效：' + l(it.sections.map(sectionLabel));
-      if (it.code === 'removed') return '移除 vendor（同时移出 Tiers 链路）：' + l(it.vendors);
+      if (it.code === 'removed') return '移除 vendor（同时移出 Tiers 链路）：' + l(it.vendors.map(prettyName));
       return it.code;
     });
   }
