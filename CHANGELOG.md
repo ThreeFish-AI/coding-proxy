@@ -5,6 +5,7 @@
 ## [v0.6.21](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.21) - 2026-12-06
 
 - feat(dashboard): **Sessions 页默认折叠辅助会话**：harness 注入式调用（会话命名 / 分支命名 / 记忆压缩 / 单命令等）各自成会话，标题与用户主对话同源，排查时极易误认（如 Orca 的分支命名走 Claude Code、主对话走 PI，同一 id 下模型对不上）；现 `/api/dashboard/sessions` 每行增 `auxiliary` 标记（按标题家族标签判定，与标题提取共用 `session_title` 家族表），Sessions 页默认隐藏并提示「已隐藏 N 个辅助会话」，分页栏勾选「显示辅助会话」后带「辅助」tag 展示；
+- docs(readme): 中英 README 按实现校准：安装改 `uv tool install`、OAuth provider 写法修正（`github` / `google`）、CLI 表补 `session` 命令与 `config` / `usage` / `reset` 参数、Config 分区与文档地图同步；架构全景图由 mermaid 换为 Archify 图（[docs/diagrams/routing-n-tier/](docs/diagrams/routing-n-tier/)）；
 
 ## [v0.6.20](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.20) - 2026-12-05
 
