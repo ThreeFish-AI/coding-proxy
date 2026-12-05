@@ -1,17 +1,11 @@
-[English](../../README.md) | [简体中文](./README.md)
+- 📖 **[用户操作指引 (User Guide)](../user-guide.md)** — 从安装、最小配置要求，到每一项配置字段的具体语义和常见排障指南。
+- 🏗️ **[架构设计与工程方案 (Architecture Framework)](../framework.md)** — 详细解码底层设计模式（Template Method、Circuit Breaker、State Machine 等），面向想深入了解或贡献新供应商的开发者。
 
-<div align="center">
-
-# <img src="../../assets/logo.svg" alt="coding-proxy" width="32" height="32" align="absmiddle"> coding-proxy
-
-**面向 Claude Code 的多供应商高可用透明智能代理**
-
-[![Python Version](https://img.shields.io/badge/python-3.12%2B-blue?style=flat-square&logo=python)](https://www.python.org/)
-[![License](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square)](#)
-[![Package Manager](https://img.shields.io/badge/pkg-uv-purple?style=flat-square)](https://github.com/astral-sh/uv)
-[![Architecture](https://img.shields.io/badge/architecture-N--tier-orange?style=flat-square)](#)
-
-</div>
+| 分类 | 文档 |
+| :--- | :--- |
+| 实操指引 | [快速开始](../guide/quickstart.md) · [供应商配置](../guide/vendors.md) · [CLI 参考](../guide/cli-reference.md) · [HTTP API](../guide/api-reference.md) · [Dashboard](../guide/dashboard.md) · [监控与排障](../guide/monitoring.md) |
+| 架构 | [设计模式](../arch/design-patterns.md) · [请求路由](../arch/routing.md) · [供应商模块](../arch/vendors.md) · [协议转换](../arch/convert.md) · [配置字段参考](../arch/config-reference.md) · [Session Model Bind](../arch/session-model-bind.md) · [订阅状态](../arch/subscription-status.md) · [测试](../arch/testing.md) |
+| 运维与设计 | [CI/CD](../ops/ci-cd.md) · [Config 页 UX](../design/config-tab-ux-batch1.md) · [架构图](../diagrams/) |
 
 ---
 
@@ -33,10 +27,10 @@
     <img src="https://raw.githubusercontent.com/ThreeFish-AI/coding-proxy/master/assets/dashboard/overview.png" alt="coding-proxy Dashboard Overview">
 </div>
 
-- **⛓️ N-tier 链式故障转移 (Failover)**：自主降序序列，支持 Claude 官方 Plans，以及 GitHub Copilot、Google Antigravity、智谱、MiniMax、阿里千问、小米、Kimi、豆包等的 Coding Plan。
+- **⛓️ N-tier 链式故障转移 (Failover)**：自主降序序列，支持 Claude 官方 Plans，以及 GitHub Copilot、Google Antigravity、智谱、MiniMax、阿里千问、小米、Kimi、豆包等的 Coding Plan。。链路顺序可在 Dashboard、CLI（`reset -v`、`session bind`）或会话级策略里运行时调整
 - **🛡️ 智能弹性与容灾守卫**：每个供应商节点独立配备 **熔断器 (Circuit Breaker)** 与 **配额守卫 (Quota Guard)**，防雪崩、主动避险。
 - **👻 透明无感代理机制**：对客户端 **100% 透明**！无需修改任何代码，仅需一行配置覆盖 `ANTHROPIC_BASE_URL` 即可接入。
-- **🔄 跨模型与全格式转换**：原生支持 Anthropic ←→ Gemini、Anthropic ←→ OpenAI 的请求与流式响应（SSE）双向转换，并支持自动/自助映射模型名称（如 `claude-*` 至 `glm-*`）。
+- **🔄 跨模型与全格式转换**：原生支持 Anthropic ←→ Gemini、Anthropic ←→ OpenAI 的请求与流式响应（SSE）双向转换，并支持自动/自助映射模型名称（如 `claude-*` 至 `glm-*`）；另有面向 Antigravity 客户端的原生 Gemini 协议透传网关。跨供应商切换时会话亲和与 tool_call 映射保持不变。
 - **📊 极致可观测性 (Observability)**：内置基于 `SQLite WAL` 的本地监控追踪，CLI 提供一键输出详细的 Token 用量统计面板（`coding-proxy usage`）。
 - **⚡ 超轻量单机部署**：全异步架构 (`FastAPI` + `httpx`)，无需依赖 Redis、消息队列等外部组件，对开发者机器无额外负担。
 
@@ -51,8 +45,10 @@
 ### 2. 闪电安装
 
 ```bash
-uv add coding-proxy
+uv tool install coding-proxy
 ```
+
+（源码运行：在仓库内 `uv sync`，下文命令加 `uv run` 前缀。）
 
 ### 3. 点火启动
 
@@ -60,16 +56,16 @@ uv add coding-proxy
 ## （可选）推荐启用智谱 GLM，使用环境变量防御性地注入密钥
 # export ZHIPU_API_KEY="your-api-key-here"
 ## 也可把密钥加密写入配置存储（值不回显）
-# echo -n "sk-..." | uv run coding-proxy config set-secret vendors.zhipu.api_key --stdin
+# echo -n "sk-..." | coding-proxy config set-secret vendors.zhipu.api_key --stdin
 
 # 以存储的配置启动 coding-proxy
 # 运行时配置存于 ~/.coding-proxy/config.db（SQLite，密钥加密）；
 # 经 Dashboard → Config 页或 `coding-proxy config` 命令在线修改，无需编辑 YAML。
 # 旧版 ~/.coding-proxy/config.yaml 会在首次启动时自动一次性导入。
-uv run coding-proxy start
+coding-proxy start
 
 ## 参数 `-c` 指定旧 YAML 作为一次性迁移导入源
-# uv run coding-proxy start -c ./coding-proxy.yaml
+# coding-proxy start -c ./coding-proxy.yaml
 
 # INFO:     Started server process [1403]
 # INFO:     Waiting for application startup.
@@ -90,6 +86,28 @@ export ANTHROPIC_BASE_URL=http://127.0.0.1:3392
 claude
 ```
 
+### 4.1 接入 PI
+
+PI 没有 env 重定向入口，内置的 `anthropic` provider 必须指向代理。打开 **Dashboard → Config → Clients → PI → 「写入 models.json」** 一键合并写入 `~/.pi/agent/models.json`（也可以自己粘贴）：
+
+```bash
+export CODING_PROXY_TOKEN="coding-proxy"   # PI 要求 apiKey 非空，代理不校验该值
+```
+
+```json
+{
+  "providers": {
+    "anthropic": {
+      "baseUrl": "http://127.0.0.1:3392",
+      "apiKey": "$CODING_PROXY_TOKEN",
+      "compat": { "sendSessionAffinityHeaders": true, "sessionAffinityFormat": "openrouter" }
+    }
+  }
+}
+```
+
+之前在 PI 里对 Anthropic 执行过 `/login` 的，先 `/logout anthropic`（`auth.json` 优先级更高）。Claude Code 与 PI 共用同一条供应商链：模型映射、故障转移、Model Bind 与用量/费用统计对两者一视同仁，用 `coding-proxy status`（熔断器 / 配额状态）和 `coding-proxy usage`（按客户端 / 供应商 / 模型的 Token 开销）核对。
+
 ### 5. 打开监控看板
 
 想实时观测 Token 消耗、延迟以及各层熔断状态？在浏览器中打开：
@@ -98,7 +116,12 @@ claude
 open http://127.0.0.1:3392/dashboard
 ```
 
-**Config** 页签支持在线编辑全部配置（vendors、tiers、故障转移、模型映射、定价、native_api、会话策略），保存即热切换生效、无需重启；首次进入用 `coding-proxy config token` 输出的 admin token 解锁。
+**Config** 页签支持在线编辑全部配置（vendors、tiers 链序、故障转移、模型映射、定价、native_api、会话策略、Antigravity 网关、客户端接入、系统），保存即热切换生效、无需重启；首次进入用 `coding-proxy config token` 输出的 admin token 解锁。
+
+| Config 页 | Sessions | Model Calling |
+|:---:|:---:|:---:|
+| ![Config 页](../../assets/dashboard/config-tab.png) | ![Sessions](../../assets/session-v0.4.0.png) | ![Model Calling](../../assets/model-calling-v0.5.0.png) |
+
 
 ---
 
@@ -106,14 +129,15 @@ open http://127.0.0.1:3392/dashboard
 
 `coding-proxy` 附带了强大的 CLI 工具套件，帮助您全面掌控代理状态。
 
-| 指令     | 说明                                                                                                                            | 示例用法                                      |
-| :------- | :------------------------------------------------------------------------------------------------------------------------------ | :-------------------------------------------- |
-| `start`  | **启动代理服务器**。支持自定义端口；`-c` 指定旧 YAML 作为一次性迁移导入源。                                                      | `coding-proxy start -p 8080`                  |
-| `config` | **管理配置存储**（`~/.coding-proxy/config.db`）。子命令：`set`、`reset`、`set-secret`（加密写入密钥）、`import` / `export`、`token`。 | `coding-proxy config set vendors.zhipu.timeout_ms 60000` |
-| `auth`   | **管理 OAuth 登录凭证**。子命令：`login`（浏览器 OAuth 登录）、`status`（令牌状态）、`reauth`（重认证）、`logout`（清除令牌）。 | `coding-proxy auth login -p github`           |
-| `status` | **查看代理健康状态**。展示各层级熔断器（OPEN/CLOSED）与配额状态。                                                               | `coding-proxy status`                         |
-| `usage`  | **Token 统计看板**。按天/供应商/模型维度追踪每一次的 Token 消耗、故障转移及耗时。                                               | `coding-proxy usage -d 7 -v anthropic`        |
-| `reset`  | **强制一键重置**。人工确认主供应商恢复可用后，立刻初始化所有熔断器和配额状态。                                                  | `coding-proxy reset`                          |
+| Command  | Description | Example Usage |
+| :------- | :---------- | :------------ |
+| `start`  | **启动代理服务器**。`-p` / `-h` 指定端口与监听地址；`-c` 指定旧 YAML 作为一次性迁移导入源。 | `coding-proxy start -p 8080` |
+| `config` | **管理配置存储**（`~/.coding-proxy/config.db`）。子命令：`set`、`reset`、`set-secret`（加密写入；`--stdin`、`--env`、`--clear`、`--default-env`）、`import` / `export`（YAML，密钥脱敏）、`path`、`token`（Dashboard admin token）。 | `coding-proxy config set vendors.zhipu.timeout_ms 60000` |
+| `auth`   | **管理 OAuth 登录凭证**。子命令：`login`（浏览器 OAuth；`-p github` 对应 Copilot、`-p google` 对应 Antigravity，省略则两者都登）、`status`、`reauth`、`logout`。 | `coding-proxy auth login -p github` |
+| `status` | **查看代理健康状态**。展示各层级熔断器（OPEN/CLOSED）与配额状态。 | `coding-proxy status` |
+| `session`| **会话级路由覆盖**。`bind` 为指定会话钉住 vendor 优先级（可选会话级模型），`unbind` 解除，`list` 查看全部绑定；与 Dashboard 的 Model Bind 列是同一份数据。 | `coding-proxy session bind --help` |
+| `usage`  | **Token 统计看板**。按天（`-d`）、周（`-w`）、月（`-m`）或全部历史（`-t`）统计 Token、故障转移与耗时，可按供应商（`-v`）或实际服务模型（`--model`）过滤。 | `coding-proxy usage -d 7 -v anthropic` |
+| `reset`  | **强制一键重置**。重置所有熔断器和配额状态；加 `-v` 同时提升 / 重排 vendor 优先级，让已恢复的供应商优先被尝试。 | `coding-proxy reset -v zhipu` |
 
 ---
 

@@ -1,17 +1,11 @@
-[English](./README.md) | [简体中文](./docs/zh-CN/README.md)
+- 📖 **[User Guide](./docs/user-guide.md)** — Installation, minimal setup, the semantics of every config field and troubleshooting. (Currently in Chinese)
+- 🏗️ **[Architecture Framework](./docs/framework.md)** — The design patterns underneath (Template Method, Circuit Breaker, State Machine, etc.), for anyone who wants to peek under the hood or contribute a vendor. (Currently in Chinese)
 
-<div align="center">
-
-# <img src="assets/logo.svg" alt="coding-proxy" width="32" height="32" align="absmiddle"> coding-proxy
-
-**A High-Availability, Transparent, and Smart Multi-Vendor Proxy for Claude Code**
-
-[![Python Version](https://img.shields.io/badge/python-3.12%2B-blue?style=flat-square&logo=python)](https://www.python.org/)
-[![License](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square)](#)
-[![Package Manager](https://img.shields.io/badge/pkg-uv-purple?style=flat-square)](https://github.com/astral-sh/uv)
-[![Architecture](https://img.shields.io/badge/architecture-N--tier-orange?style=flat-square)](#)
-
-</div>
+| Topic | Documents |
+| :--- | :--- |
+| Hands-on guides | [Quick Start](./docs/guide/quickstart.md) · [Vendors](./docs/guide/vendors.md) · [CLI Reference](./docs/guide/cli-reference.md) · [HTTP API](./docs/guide/api-reference.md) · [Dashboard](./docs/guide/dashboard.md) · [Monitoring & Troubleshooting](./docs/guide/monitoring.md) |
+| Architecture | [Design Patterns](./docs/arch/design-patterns.md) · [Routing](./docs/arch/routing.md) · [Vendors](./docs/arch/vendors.md) · [Protocol Conversion](./docs/arch/convert.md) · [Config Reference](./docs/arch/config-reference.md) · [Session Model Bind](./docs/arch/session-model-bind.md) · [Subscription Status](./docs/arch/subscription-status.md) · [Testing](./docs/arch/testing.md) |
+| Operations & design | [CI/CD](./docs/ops/ci-cd.md) · [Config Tab UX](./docs/design/config-tab-ux-batch1.md) · [Diagrams](./docs/diagrams/) |
 
 ---
 
@@ -33,10 +27,10 @@ When you're deeply immersed in your coding "zone" with **Claude Code** (or any A
     <img src="https://raw.githubusercontent.com/ThreeFish-AI/coding-proxy/master/assets/dashboard/overview.png" alt="coding-proxy Dashboard Overview">
 </div>
 
-- **⛓️ N-tier Chained Failover**: Autonomous descending sequence, supporting Claude's official plans, as well as Coding Plans from GitHub Copilot, Google Antigravity, Z AI, MiniMax, Alibaba Qwen, Xiaomi, Kimi, Doubao, etc.
+- **⛓️ N-tier Chained Failover**: Autonomous descending sequence, supporting Claude's official plans, as well as Coding Plans from GitHub Copilot, Google Antigravity, Z AI, MiniMax, Alibaba Qwen, Xiaomi, Kimi, Doubao, etc. Reorder the chain at runtime from the Dashboard, the CLI (`reset -v`, `session bind`) or per-session policies.
 - **🛡️ Smart Resilience & Quota Guardians**: Every single vendor node comes fully armed with an independent **Circuit Breaker** and **Quota Guard** to proactively dodge avalanches without breaking a sweat.
 - **👻 Phantom-like Transparency**: **100% transparent** to the client! No code tweaks required. Overwrite `ANTHROPIC_BASE_URL` with a single line, and you're good to go.
-- **🔄 Universal Alchemy (Formats & Models)**: Native support for two-way request/streaming (SSE) translations between Anthropic ←→ Gemini and Anthropic ←→ OpenAI. Plus, auto/DIY model name mapping (e.g., effortlessly morphing `claude-*` into `glm-*`).
+- **🔄 Universal Alchemy (Formats & Models)**: Native support for two-way request/streaming (SSE) translation between Anthropic ←→ Gemini and Anthropic ←→ OpenAI, plus a native Gemini-protocol pass-through gateway for Antigravity clients. Session affinity and tool-call mapping are preserved across vendors, and model names map automatically or by hand (e.g., `claude-*` → `glm-*`).
 - **📊 Extreme Observability**: Built-in, zero-BS local monitoring powered by a `SQLite WAL`. The CLI provides a one-click detailed Token usage dashboard (`coding-proxy usage`).
 - **⚡ Featherweight Standalone Deployment**: A fully asynchronous architecture (`FastAPI` + `httpx`). Zero dependency on Redis, message queues, or other heavy machinery—absolutely no extra baggage for your dev rig.
 
@@ -51,8 +45,10 @@ Make sure your rig has **Python 3.12+** and the **`uv`** package manager install
 ### 2. Lightning Install
 
 ```bash
-uv add coding-proxy
+uv tool install coding-proxy
 ```
+
+(From source: `uv sync` inside the repository, then prefix the commands below with `uv run`.)
 
 ### 3. Configure a Vendor & Start
 
@@ -62,21 +58,22 @@ The default chain is `zhipu → anthropic → copilot → antigravity`; the Zhip
 # Option A: env var
 export ZHIPU_API_KEY="sk-..."
 # Option B: encrypted config store
-# echo -n "sk-..." | uv run coding-proxy config set-secret vendors.zhipu.api_key --stdin
-# anthropic works with your Claude Code / PI login token (passed through); Copilot / Antigravity need a one-time OAuth login:
-# uv run coding-proxy auth login -p copilot
+# echo -n "sk-..." | coding-proxy config set-secret vendors.zhipu.api_key --stdin
+# anthropic works with your Claude Code / PI login token (passed through); Copilot and Antigravity need a one-time OAuth login
+# (provider is `github` for Copilot, `google` for Antigravity; omit -p to log in to both):
+# coding-proxy auth login -p github
 ```
 
 Start the proxy:
 
 ```bash
-uv run coding-proxy start
+coding-proxy start
 
 # INFO:     coding-proxy started: host=127.0.0.1 port=3392
 # INFO:     Uvicorn running on http://127.0.0.1:3392 (Press CTRL+C to quit)
 ```
 
-Runtime config lives in `~/.coding-proxy/config.db` (SQLite, secrets encrypted) — edit it via the Dashboard → Config page or the `coding-proxy config` CLI; there is no YAML to manage. An existing `~/.coding-proxy/config.yaml` from older versions is imported once on first start (`start -c ./coding-proxy.yaml` to pick a specific file).
+Runtime config lives in `~/.coding-proxy/config.db` (SQLite, secrets encrypted) — edit it via the Dashboard → Config page or the `coding-proxy config` CLI; there is no YAML to manage (`config path` lists every file in play, `config export` dumps the effective config as redacted YAML). An existing `~/.coding-proxy/config.yaml` from older versions is imported once on first start (`start -c ./coding-proxy.yaml` to pick a specific file).
 
 ### 4. Point Your Coding Agent at It
 
@@ -109,7 +106,11 @@ If you previously ran `/login` for Anthropic inside PI, run `/logout anthropic` 
 
 ### 5. Peek at the Dashboard
 
-Open `http://127.0.0.1:3392/dashboard` for real-time token spend, latency and circuit-breaker state. The **Config** tab edits the whole configuration online (vendors, models, clients, session policies, failover, system); saves hot-swap the running proxy with zero restarts. Unlock it once with the admin token printed by `coding-proxy config token`.
+Open `http://127.0.0.1:3392/dashboard` for real-time token spend, latency and circuit-breaker state. The **Config** tab edits the whole configuration online (vendors, tier order, failover, model mapping, pricing, native API, session policies, Antigravity gateway, clients, system); saves hot-swap the running proxy with zero restarts. Unlock it once with the admin token printed by `coding-proxy config token`.
+
+| Config tab | Sessions | Model Calling |
+|:---:|:---:|:---:|
+| ![Config tab](./assets/dashboard/config-tab.png) | ![Sessions](./assets/session-v0.4.0.png) | ![Model Calling](./assets/model-calling-v0.5.0.png) |
 
 ---
 
@@ -117,14 +118,15 @@ Open `http://127.0.0.1:3392/dashboard` for real-time token spend, latency and ci
 
 `coding-proxy` comes equipped with a badass suite of CLI tools to help you boss around your proxy state.
 
-| Command  | Description                                                                                                                                          | Example Usage                                 |
-| :------- | :--------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------- |
-| `start`  | **Fire up the proxy server.** Supports custom ports and a one-time legacy YAML import via `-c`.                                                      | `coding-proxy start -p 8080`                  |
-| `config` | **Manage the config store** (`~/.coding-proxy/config.db`). Sub-commands: `set`, `reset`, `set-secret` (encrypted keys), `import`/`export`, `token`. | `coding-proxy config set vendors.zhipu.timeout_ms 60000` |
-| `auth`   | **Manage OAuth credentials.** Sub-commands: `login` (browser OAuth), `status` (token validity), `reauth` (re-authenticate), `logout` (clear tokens). | `coding-proxy auth login -p github`           |
-| `status` | **Check proxy health.** Shows circuit breaker states (OPEN/CLOSED) and quota status across all tiers.                                                | `coding-proxy status`                         |
-| `usage`  | **Token Stats Dashboard.** Stalks every single token consumed, failovers triggered, and latency across day/vendor/model dimensions.                  | `coding-proxy usage -d 7 -v anthropic`        |
-| `reset`  | **The emergency flush button.** Force-reset all circuit breakers and quotas instantly when you've confirmed the main vendor is back from the dead.   | `coding-proxy reset`                          |
+| Command  | Description | Example Usage |
+| :------- | :---------- | :------------ |
+| `start`  | **Fire up the proxy server.** `-p` / `-h` for port and bind address; `-c` for a one-time legacy YAML import. | `coding-proxy start -p 8080` |
+| `config` | **Manage the config store** (`~/.coding-proxy/config.db`). Sub-commands: `set`, `reset`, `set-secret` (encrypted; `--stdin`, `--env`, `--clear`, `--default-env`), `import` / `export` (YAML, secrets redacted), `path`, `token` (Dashboard admin token). | `coding-proxy config set vendors.zhipu.timeout_ms 60000` |
+| `auth`   | **Manage OAuth credentials.** Sub-commands: `login` (browser OAuth; `-p github` for Copilot, `-p google` for Antigravity, both when omitted), `status`, `reauth`, `logout`. | `coding-proxy auth login -p github` |
+| `status` | **Check proxy health.** Shows circuit-breaker states (OPEN/CLOSED) and quota status across all tiers. | `coding-proxy status` |
+| `session`| **Session-level routing overrides.** `bind` pins vendor order (and optionally a model) to a session key, `unbind` releases it, `list` shows what is bound. Same data as the Model Bind column on the Dashboard. | `coding-proxy session bind --help` |
+| `usage`  | **Token stats dashboard.** Tokens, failovers and latency by day (`-d`), week (`-w`), month (`-m`) or all history (`-t`), filtered by vendor (`-v`) or served model (`--model`). | `coding-proxy usage -d 7 -v anthropic` |
+| `reset`  | **The emergency flush button.** Force-reset all circuit breakers and quotas; `-v` additionally promotes / reorders vendors so the recovered one is tried first. | `coding-proxy reset -v zhipu` |
 
 ---
 
