@@ -69,7 +69,8 @@ def test_subscription_card_escapes_upstream_strings(client: TestClient):
     assert 'title="${escapeHtml(title)}"' in html
     assert 'title="${escapeHtml(v.error)}"' in html
     assert "${escapeHtml(meta.label)}" in html
-    assert '<span class="vendor-name">${safeName}</span>' in html
+    # 可见文案走展示名（首字母大写），data-vendor 仍是原字面量
+    assert '<span class="vendor-name">${displayName}</span>' in html
     assert 'data-vendor="${safeName}"' in html
 
 
@@ -165,6 +166,19 @@ def _extract_block(script: str, start_marker: str, end_marker: str) -> str:
     return script[start : script.index(end_marker, start) + len(end_marker)]
 
 
+def _vendor_name_sources(script: str) -> str:
+    """Vendor 展示名映射块（_API_VENDORS / isApiVendor / isValidLabel / vendorShortName /
+    formatVendorLabel）取页面源码：凡渲染 vendor 名的函数都依赖它，harness 不得另抄."""
+    head = "function formatVendorLabel("
+    block = _extract_block(script, "const _API_VENDORS = new Set(", head)
+    return (
+        _extract_function(script, "function isValidLabel(")
+        + "\n"
+        + block[: -len(head)]
+        + _extract_function(script, head)
+    )
+
+
 _SUB_HARNESS = textwrap.dedent(
     r"""
     assert.strictEqual(typeof updateSubscriptions, 'function');
@@ -251,7 +265,7 @@ _SUB_HARNESS = textwrap.dedent(
     assert.ok(/class="quota-group q-ok" title="5 小时：已用 30%，\d+ 分钟后重置">/.test(glmRow));
     assert.ok(/class="sub-reset"><svg[^>]*>.*?<\/svg>\d+m<\/span>/.test(glmRow));
     // 路由区只剩可用状态：无异常是「圆点 + 正常」，tier 名与配额守卫用量收进悬停详情
-    assert.ok(zone(glmRow).includes('<span class="tier-avail" title="zhipu 的路由状态；熔断器 正常；配额守卫 1d 窗口已用 0%（阈值 0%）"><span class="avail-ok"><i class="avail-dot" aria-hidden="true"></i>正常</span></span>'));
+    assert.ok(zone(glmRow).includes('<span class="tier-avail" title="Zhipu 的路由状态；熔断器 正常；配额守卫 1d 窗口已用 0%（阈值 0%）"><span class="avail-ok"><i class="avail-dot" aria-hidden="true"></i>正常</span></span>'));
     assert.ok(!zone(glmRow).includes('quota-group'));
     assert.ok(glmRow.indexOf('class="vendor-badges sub-zone"')
       < glmRow.indexOf('class="vendor-badges tier-zone"'));
@@ -285,7 +299,7 @@ _SUB_HARNESS = textwrap.dedent(
     assert.strictEqual(rowCount(rows), 3);
     assert.ok(rows.indexOf('data-vendor="zhipu"') < rows.indexOf('data-vendor="copilot"'));
     const copilotRow = rows.slice(rows.indexOf('data-vendor="copilot"'), rows.indexOf('data-vendor="anthropic"'));
-    assert.ok(copilotRow.includes('<span class="vendor-name">copilot</span>'));
+    assert.ok(copilotRow.includes('<span class="vendor-name">Copilot</span>'));
     assert.ok(!copilotRow.includes('tier-tag') && !copilotRow.includes('供应商状态'));
     assert.ok(copilotRow.includes('<div class="vendor-badges tier-zone">'));  // 路由区容器类名固定，滚动位置键靠它区分
     assert.deepStrictEqual(labels(copilotRow), []);                           // 配额守卫用量不再常驻
@@ -308,7 +322,7 @@ _SUB_HARNESS = textwrap.dedent(
     assert.strictEqual((rows.match(/<button type="button" class="drag-handle"/g) || []).length, 3);
     assert.ok(rows.includes('aria-keyshortcuts="ArrowUp ArrowDown"'));
     assert.ok(rows.includes('aria-label="调整 GLM Coding Plan 的优先级：第 1 位，共 3 个"'));
-    assert.ok(rows.includes('aria-label="调整 copilot 的优先级：第 2 位，共 3 个"'));
+    assert.ok(rows.includes('aria-label="调整 Copilot 的优先级：第 2 位，共 3 个"'));
     assert.ok(rows.includes('aria-label="调整 Claude Code 订阅 的优先级：第 3 位，共 3 个"'));
 
     // 行序跟随运行时优先级（拖拽后 tiers 顺序变化）
@@ -329,7 +343,7 @@ _SUB_HARNESS = textwrap.dedent(
     assert.ok(zhipuTier.includes('<span class="status-badge sb-warn">限速中</span>'));
     assert.deepStrictEqual(badges(zhipuTier), ['熔断 ×3', '限速中']);
     assert.ok(!zhipuTier.includes('quota-group'));
-    assert.ok(zhipuTier.includes('title="zhipu 的路由状态；熔断器 熔断（失败 3 次）；限速中，剩余 42 秒；配额守卫 7d 窗口已用 78%（阈值 0%）"'));
+    assert.ok(zhipuTier.includes('title="Zhipu 的路由状态；熔断器 熔断（失败 3 次）；限速中，剩余 42 秒；配额守卫 7d 窗口已用 78%（阈值 0%）"'));
     assert.ok(zhipuRow.indexOf('class="vendor-badges sub-zone"') < zhipuRow.indexOf('class="vendor-badges tier-zone"'));
     const anthropicRow = rows.slice(rows.indexOf('data-vendor="anthropic"'));
     assert.deepStrictEqual(badges(anthropicRow), ['半开']);
@@ -360,7 +374,7 @@ _SUB_HARNESS = textwrap.dedent(
     const bareRow = rows.slice(rows.indexOf('data-vendor="copilot"'));
     assert.deepStrictEqual(badges(bareRow), []);
     assert.ok(zone(bareRow).includes('class="avail-ok"'));
-    assert.ok(bareRow.includes('title="copilot 的路由状态；熔断器 正常"'));
+    assert.ok(bareRow.includes('title="Copilot 的路由状态；熔断器 正常"'));
 
     // 订阅接口失败或为空：行名不跳变、订阅区不渲染，卡片底部提示
     updateVendorStatus({ tiers: screenshotTiers });
@@ -424,7 +438,7 @@ _SUB_HARNESS = textwrap.dedent(
     _tierDrag.inFlight = false;
     updateVendorStatus({ tiers: draggingTiers });
     rows = tierHTML();
-    assert.ok(rows.includes('<span class="vendor-name">copilot</span>') && rows.includes('<span class="zone-label plan">Pro</span>'));
+    assert.ok(rows.includes('<span class="vendor-name">Copilot</span>') && rows.includes('<span class="zone-label plan">Pro</span>'));
 
     // antigravity tier 在路由链上时并入同一行；显示名与 tier 名仅大小写不同，不重复标注。
     // 此时 anthropic 不在路由链上，Claude 订阅转为无 tier 的订阅行
@@ -538,7 +552,7 @@ _ROW_FUNCTION_SIGNATURES = (
 
 def _row_sources(script: str) -> list[str]:
     """合并卡渲染链路的全部函数源码（取页面内联脚本，不在测试里另抄）."""
-    return [
+    return [_vendor_name_sources(script)] + [
         _extract_function(script, signature) for signature in _ROW_FUNCTION_SIGNATURES
     ]
 
@@ -846,14 +860,14 @@ _DRAG_HARNESS = textwrap.dedent(
       await reset(['zhipu', 'anthropic', 'copilot']);
       focusHandle('copilot');
       assert.strictEqual(focusedVendor(), 'copilot');
-      assert.ok(tierList.innerHTML.includes('aria-label="调整 copilot 的优先级：第 3 位，共 3 个"'));
+      assert.ok(tierList.innerHTML.includes('aria-label="调整 Copilot 的优先级：第 3 位，共 3 个"'));
       const paintsBeforeKey = tierList.paints.length;
       assert.strictEqual(keyDown('copilot', 'ArrowUp'), true);   // 拦截方向键的页面滚动
       assert.deepStrictEqual(domOrder(), ['zhipu', 'copilot', 'anthropic']);
       assert.strictEqual(tierList.paints.length, paintsBeforeKey + 1);
       assert.strictEqual(focusedVendor(), 'copilot');
       assert.strictEqual(document.activeElement, handleOf('copilot'));   // 聚焦的是重建后的新节点
-      assert.ok(tierList.innerHTML.includes('aria-label="调整 copilot 的优先级：第 2 位，共 3 个"'));
+      assert.ok(tierList.innerHTML.includes('aria-label="调整 Copilot 的优先级：第 2 位，共 3 个"'));
       await tick(); await tick(); await tick();
       assert.deepStrictEqual(server.order, ['zhipu', 'copilot', 'anthropic']);
       assert.strictEqual(tierList.paints.length, paintsBeforeKey + 2);   // PUT 成功后的刷新只重绘一次

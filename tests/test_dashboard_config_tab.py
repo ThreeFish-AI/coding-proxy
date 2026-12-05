@@ -155,7 +155,7 @@ def test_dashboard_xss_sinks_fixed(client: TestClient):
     assert "el.innerHTML = html;" not in html
     assert "label.textContent = dp.dataset.label" in html
     # 供应商名经转义
-    assert '<span class="vendor-name">${safeName}</span>' in html
+    assert '<span class="vendor-name">${displayName}</span>' in html
     assert 'data-vendor="${safeName}"' in html
     assert "${tier.name}" not in html
 
@@ -431,9 +431,22 @@ _NODE_HARNESS = textwrap.dedent(
     const g = h.changedRows(
       { vendors: [{ vendor: 'zhipu', timeout_ms: 1 }], pricing: [{ vendor: 'a', model: 'x' }, { vendor: 'a', model: 'y' }] },
       { vendors: [{ vendor: 'zhipu', timeout_ms: 2 }], pricing: [{ vendor: 'a', model: 'y' }] }, lab);
-    assert.deepStrictEqual(g.map(x => x.title), ['vendors › zhipu', 'pricing']);
+    assert.deepStrictEqual(g.map(x => x.title), ['vendors › Zhipu', 'pricing']);  // vendor 名用展示名
     assert.deepStrictEqual([g[0].rows[0].label, g[0].rows[0].before, g[0].rows[0].after], ['timeout_ms', '1', '2']);
     assert.deepStrictEqual(g[1].rows.map(r => [r.label, !!r.removed]), [['a/x', true]]);
+
+    // 展示名与 Models 子页签：vendor 字面量首字母大写；子页签按 tiers 顺序在前、其余按出现顺序；无行时退回全部类型
+    assert.strictEqual(h.prettyName('zhipu'), 'Zhipu');
+    assert.strictEqual(h.prettyName('anthropic'), 'Anthropic');
+    assert.strictEqual(h.prettyName(''), '');
+    assert.strictEqual(h.prettyName(null), null);
+    assert.strictEqual(h.prettyName('openai'), 'OpenAI', 'brand casing wins');
+    assert.strictEqual(h.prettyName('minimax'), 'MiniMax');
+    assert.deepStrictEqual(h.pricingRowsOf([{ vendor: 'a' }, { vendor: 'b' }, { vendor: 'a' }, { model: 'x' }], 'a').length, 2);
+    assert.deepStrictEqual(h.pricingRowsOf([{ model: 'x' }], '').length, 1, 'blank vendor is its own bucket');
+    assert.deepStrictEqual(h.pricingVendorList([{ vendor: 'kimi' }, { vendor: 'zhipu' }], [], [{ vendor: 'new' }], ['anthropic', 'zhipu', 'kimi']), ['zhipu', 'kimi', 'new']);
+    assert.deepStrictEqual(h.pricingVendorList([], [], [], ['anthropic', 'zhipu']), ['anthropic', 'zhipu']);
+    assert.deepStrictEqual(h.pricingVendorList([{ vendor: 'b' }], [{ vendor: 'a' }], [{ vendor: 'c' }], []), ['b', 'a', 'c']);
     console.log('ok');
     """
 )
@@ -576,14 +589,15 @@ _DOM_HARNESS = textwrap.dedent(
     };
     let view;
     // PUT 经 putGate 放行（模拟 preflight + activate 耗时）；put409 非 null 时 PUT 返回 409；
-    // getFail > 0 时 GET 返回 500
-    const net = { puts: [], gets: 0, getFail: 0, putGate: Promise.resolve(), putBody: null, put409: null };
+    // put422 非 null 时 PUT 返回 422（字段校验错误）；getFail > 0 时 GET 返回 500
+    const net = { puts: [], gets: 0, getFail: 0, putGate: Promise.resolve(), putBody: null, put409: null, put422: null };
     const resp = (status, body) => ({ status: status, ok: status === 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(body))) });
     const fetchFn = (url, init) => {
       if (url === '/api/status') return Promise.resolve(resp(200, { tiers: [], in_flight: 0 }));
       if (init && init.method === 'PUT') {
         net.puts.push(JSON.parse(init.body));
         if (net.put409) return Promise.resolve(resp(409, { error: 'conflict', sections: net.put409 }));
+        if (net.put422) return Promise.resolve(resp(422, net.put422));
         return net.putGate.then(() => resp(200, net.putBody || { revisions: {}, applied: true, apply_error: null, cleared_secrets: [], reset_runtime: [] }));
       }
       net.gets++;
@@ -1042,6 +1056,53 @@ _DOM_HARNESS = textwrap.dedent(
       root.querySelectorAll('.cfg-body .cfg-btn-primary').find(b => b.textContent === '添加').click(); // 在「未配置」视图里重新添加 zhipu
       assert.strictEqual(undo(), undefined, 're-adding the vendor clears the undo entry');
       assert.deepStrictEqual(pills(), ['kimi', 'zhipu']);
+
+      // 15) Models 页按 vendor 拆子页签：每个 vendor 一张表（过滤视图原位回填，保留真实下标），URL 为 models.<vendor>；
+      //     子页签顺序 = tiers 顺序在前、其余按出现顺序；新增行默认归当前 vendor；「隐藏已下线」按当前 vendor 计数；
+      //     422 错误定位跨到出错行的子页签并展开（被「隐藏已下线」遮住的行先恢复显示）
+      view = mkView(['pricing'], [
+        { vendor: 'zhipu', model: 'glm-4.6', input_cost_per_mtok: '$1.0' },
+        { vendor: 'anthropic', model: 'sonnet', input_cost_per_mtok: '$3.0' },
+        { vendor: 'zhipu', model: 'glm-4.5-air', input_cost_per_mtok: '$0.5' },
+      ]);
+      view.registry.fields = registry.concat([{ path: 'tiers', label: 'Tiers', widget: 'list', description: '链路', enum: ['anthropic', 'zhipu', 'kimi'] }]);
+      view.defaults.pricing = view.values.pricing.concat([{ vendor: 'kimi', model: 'k2', input_cost_per_mtok: '$2.0' }]);  // kimi 只在默认表：有「合并」提示，也有自己的子页签
+      await CT.refresh(true);
+      pill('pricing');
+      const modelTabs = () => root.querySelectorAll('.cfg-body[data-path="pricing"] > .cfg-subpills .range-btn[data-vendor]');
+      const curTab = () => modelTabs().find(b => b.getAttribute('aria-current') === 'true');
+      assert.deepStrictEqual(modelTabs().map(b => [b.getAttribute('data-vendor'), b.textContent]),
+        [['anthropic', 'Anthropic'], ['zhipu', 'Zhipu'], ['kimi', 'Kimi']], 'tabs follow tiers order then appearance, labels capitalized');
+      assert.ok(modelTabs().every(b => !b.classList.contains('cfg-has-dot') && !b.classList.contains('cfg-has-err')), 'clean tabs have no dot');
+      assert.strictEqual(curTab().getAttribute('data-vendor'), 'anthropic', 'default lands on the first vendor tab');
+      assert.strictEqual(rows().length, 1);
+      assert.ok(rows()[0].textContent.includes('sonnet') && rows()[0].textContent.includes('Anthropic'), 'only this vendor\'s rows; Vendor column shows the display name');
+      assert.ok(lastUrl.endsWith('section=models.anthropic'), lastUrl);
+      modelTabs()[1].click();
+      assert.strictEqual(rows().length, 2);
+      assert.deepStrictEqual(rows().map(r => r.getAttribute('data-path')), ['pricing.0', 'pricing.2'], 'filtered view keeps real indices');
+      assert.ok(lastUrl.includes('section=models.zhipu'), lastUrl);
+      root.querySelectorAll('.cfg-section-head .cfg-btn').find(b => b.textContent === '添加').click();
+      assert.strictEqual(rows().length, 3);
+      assert.strictEqual(root.querySelector('.cfg-row[data-path="pricing.3.vendor"] input').value, 'zhipu', 'new row defaults to the current vendor');
+      assert.ok(modelTabs()[1].classList.contains('cfg-has-dot') && !modelTabs()[0].classList.contains('cfg-has-dot'), 'dirty dot is per vendor');
+      assert.ok(root.querySelector('.cfg-savebar .cfg-scope').textContent.includes('Models › Zhipu'), 'save bar names the vendor tab');
+      actionBtn(rows()[0], '下线').click();
+      hideBtn().click();
+      assert.strictEqual(rows().length, 2, 'offline row of this vendor hidden');
+      assert.strictEqual(hideBtn().textContent, '显示已下线（1）', 'offline count is per vendor');
+      modelTabs()[0].click();
+      assert.strictEqual(rows().length, 1);
+      assert.strictEqual(hideBtn().textContent, '显示已下线（0）', 'other vendor tabs count their own offline rows (filter still on)');
+      net.put422 = { errors: [{ loc: ['pricing', 0, 'model'], msg: '模型名无效' }] };  // glm-4.6：zhipu 的、已下线且被隐藏的行
+      saveBtn().click();
+      await until(() => root.querySelector('.cfg-invalid'), '422 error not rendered');
+      assert.strictEqual(curTab().getAttribute('data-vendor'), 'zhipu', 'error focus switches to the row\'s vendor tab');
+      assert.strictEqual(rows().length, 3, 'hidden offline row is shown again for the error');
+      assert.strictEqual(store['coding-proxy.config-hide-offline'], '0');
+      assert.ok(root.querySelector('.cfg-detail-row .cfg-row[data-path="pricing.0.model"]'), 'error row is expanded in its tab');
+      assert.ok(root.querySelector('.cfg-detail-row .cfg-err'), 'error text rendered under the field');
+      net.put422 = null;
       console.log('ok');
     })().catch(e => { console.error(e && e.stack || e); process.exit(1); });
     """
