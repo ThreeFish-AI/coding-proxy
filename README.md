@@ -54,51 +54,62 @@ Make sure your rig has **Python 3.12+** and the **`uv`** package manager install
 uv add coding-proxy
 ```
 
-### 3. Ignite the Proxy Server
+### 3. Configure a Vendor & Start
+
+The default chain is `zhipu → anthropic → copilot → antigravity`; the Zhipu key is read from `${ZHIPU_API_KEY}`. Inject it via env var, or store it encrypted in the config store (never echoed back):
 
 ```bash
-## (Optional) Highly recommended to enable Zhipu GLM. Use env vars to defensively inject your keys
-# export ZHIPU_API_KEY="your-api-key-here"
-## ...or store the key encrypted in the config store (never echoed back)
+# Option A: env var
+export ZHIPU_API_KEY="sk-..."
+# Option B: encrypted config store
 # echo -n "sk-..." | uv run coding-proxy config set-secret vendors.zhipu.api_key --stdin
+# anthropic works with your Claude Code / PI login token (passed through); Copilot / Antigravity need a one-time OAuth login:
+# uv run coding-proxy auth login -p copilot
+```
 
-# Start coding-proxy with the stored configuration
-# Runtime config lives in ~/.coding-proxy/config.db (SQLite, secrets encrypted);
-# edit it via the Dashboard → Config page or the `coding-proxy config` CLI — no YAML to manage.
-# An existing ~/.coding-proxy/config.yaml from older versions is imported once on first start.
+Start the proxy:
+
+```bash
 uv run coding-proxy start
 
-## Use the `-c` flag to import a legacy YAML as the one-time migration source
-# uv run coding-proxy start -c ./coding-proxy.yaml
-
-# INFO:     Started server process [1403]
-# INFO:     Waiting for application startup.
-# ...
 # INFO:     coding-proxy started: host=127.0.0.1 port=3392
-# INFO:     Application startup complete.
 # INFO:     Uvicorn running on http://127.0.0.1:3392 (Press CTRL+C to quit)
 ```
 
-### 4. Seamless Claude Code Integration
+Runtime config lives in `~/.coding-proxy/config.db` (SQLite, secrets encrypted) — edit it via the Dashboard → Config page or the `coding-proxy config` CLI; there is no YAML to manage. An existing `~/.coding-proxy/config.yaml` from older versions is imported once on first start (`start -c ./coding-proxy.yaml` to pick a specific file).
 
-Open a fresh terminal tab and route your traffic through coding-proxy before firing up Claude Code:
+### 4. Point Your Coding Agent at It
+
+**Claude Code** — redirect its Anthropic endpoint; your Claude Code OAuth token is passed through to Anthropic, no extra auth needed:
 
 ```bash
 export ANTHROPIC_BASE_URL=http://127.0.0.1:3392
-
-# Enjoy blissful, silky-smooth, and uninterrupted coding nirvana:
 claude
 ```
 
-### 5. Peek at the Dashboard
-
-Curious about your real-time token spend, latency, and circuit breaker pulse? Pop open your browser and head to:
+**PI** — PI has no env redirect; its built-in `anthropic` provider must point at the proxy. Open **Dashboard → Config → Clients → PI → 「写入 models.json」** to merge this into `~/.pi/agent/models.json` for you (or paste it yourself):
 
 ```bash
-open http://127.0.0.1:3392/dashboard
+export CODING_PROXY_TOKEN="coding-proxy"   # PI requires a non-empty apiKey; the proxy does not check it
 ```
 
-The **Config** tab edits the whole configuration online (vendors, tiers, failover, model mapping, pricing, native API, session policies) — saves hot-swap the running proxy with zero restarts. Unlock it once with the admin token printed by `coding-proxy config token`.
+```json
+{
+  "providers": {
+    "anthropic": {
+      "baseUrl": "http://127.0.0.1:3392",
+      "apiKey": "$CODING_PROXY_TOKEN",
+      "compat": { "sendSessionAffinityHeaders": true, "sessionAffinityFormat": "openrouter" }
+    }
+  }
+}
+```
+
+If you previously ran `/login` for Anthropic inside PI, run `/logout anthropic` first (`auth.json` takes precedence). Both clients share the same vendor chain — model mapping, failover, Model Bind and usage/cost stats apply identically. Verify with `coding-proxy status` (circuit-breaker / quota state) and `coding-proxy usage` (token spend per client / vendor / model).
+
+### 5. Peek at the Dashboard
+
+Open `http://127.0.0.1:3392/dashboard` for real-time token spend, latency and circuit-breaker state. The **Config** tab edits the whole configuration online (vendors, models, clients, session policies, failover, system); saves hot-swap the running proxy with zero restarts. Unlock it once with the admin token printed by `coding-proxy config token`.
 
 ---
 
