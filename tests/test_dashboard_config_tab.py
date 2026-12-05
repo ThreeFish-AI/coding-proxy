@@ -1103,6 +1103,16 @@ _DOM_HARNESS = textwrap.dedent(
       assert.ok(root.querySelector('.cfg-detail-row .cfg-row[data-path="pricing.0.model"]'), 'error row is expanded in its tab');
       assert.ok(root.querySelector('.cfg-detail-row .cfg-err'), 'error text rendered under the field');
       net.put422 = null;
+      // 15b) 历史「空 vendor 名」行归 Unassigned 页签（键为 ''），点击能切过去、URL 不带空段
+      view = mkView([], pricing.slice().concat([{ vendor: '', model: 'legacy', input_cost_per_mtok: '$1.0' }]));
+      await CT.refresh(true);
+      pill('pricing');
+      assert.deepStrictEqual(modelTabs().map(b => b.getAttribute('data-vendor')), ['a', ''], 'blank-vendor row gets its own tab');
+      assert.strictEqual(modelTabs()[1].textContent, 'Unassigned');
+      modelTabs()[1].click();
+      assert.strictEqual(curTab().getAttribute('data-vendor'), '', 'clicking the Unassigned tab activates it');
+      assert.ok(rows()[0].textContent.includes('legacy'));
+      assert.ok(lastUrl.endsWith('section=models'), lastUrl);
       console.log('ok');
     })().catch(e => { console.error(e && e.stack || e); process.exit(1); });
     """

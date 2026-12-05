@@ -623,10 +623,11 @@
   // 二级页签的当前项：Vendors 页是 S.vendor，Models 页是 S.modelVendor（Clients 走 goClient）
   function subOf(name) { return name === 'pricing' ? S.modelVendor : S.vendor; }
   function goPill(name, vendor) {
-    var ctx = name + ':' + (vendor || (name === S.pill ? subOf(name) : null));
+    var has = vendor !== undefined && vendor !== null;  // Models 的 Unassigned 页签键是 ''，不能按假值当成「未传」
+    var ctx = name + ':' + (has ? vendor : (name === S.pill ? subOf(name) : null));
     if (ctx !== S.pill + ':' + subOf(name)) S.sec = null;  // 切换一级/二级上下文时三级页签回到首个
     S.pill = name;
-    if (vendor) { if (name === 'pricing') S.modelVendor = vendor; else S.vendor = vendor; }
+    if (has) { if (name === 'pricing') S.modelVendor = vendor; else S.vendor = vendor; }
     syncUrl();
     // 整页重绘后焦点落到新的激活项，而不是掉回 body
     var sel = vendor ? '.cfg-subpills .range-btn[data-vendor="' + vendor + '"]' : '.cfg-pills .range-btn[data-pill="' + name + '"]';
