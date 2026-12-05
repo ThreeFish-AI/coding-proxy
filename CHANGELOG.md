@@ -4,7 +4,7 @@
 
 ## [v0.6.19](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.19) - 2026-12-05
 
-> 本版主轴：一次性收口 13 个存量 Issue——配置迁移（I-001）遗留的 6 个 follow-up（#282 ~ #287）、Antigravity 会话标题系列 4 个（#326 ~ #329）、发布手册过时（#311）与订阅状态真机回访（#300）。
+> 本版主轴：一次性收口 13 个存量 Issue——配置迁移（I-001）遗留的 6 个 follow-up（#282 ~ #287）、Antigravity 会话标题系列 4 个（#326 ~ #329）、发布手册过时（#311）与订阅状态真机回访（#300）；Dashboard 表格列宽随容器按比例伸缩（#354）。
 
 - fix(Auth): **启动自动登录改读 `vendors[]`，非 TTY 托管启动不再弹浏览器**（#282）：`auto_login_if_needed` 此前只读 legacy flat 字段 `cfg.copilot` / `cfg.antigravity`，vendors 列表格式配置下永不触发；现按 vendors 中启用且未显式配置凭证的 copilot / antigravity 判定（legacy 字段经 schema 校验器迁入 vendors，两种格式同一口径），client_id / secret 优先取 vendor 条目。stdin 非 TTY（systemd / launchd / 容器）整体跳过——GitHub device flow 轮询最长会阻塞启动 5 分钟；
 - fix(Auth): **Google OAuth 回调等待改为 asyncio + 超时，`POST /api/reauth/google` 不再卡死整个代理**（#283）：此前 `HTTPServer.handle_request()` 在事件循环内同步等待最多 2 分钟；现 `asyncio.start_server` 绑定 loopback 随机端口、`wait_for` 超时、请求读取带上限，全程不阻塞其他协程。授权链接 / 设备码经 `on_prompt` 回传：`GET /api/reauth/status` 进行中带 `prompt`，`coding-proxy auth reauth` 在终端打印并等待结果（`--wait`），Overview 的 copilot / antigravity 行新增「🔑 登录」入口与「等待授权」胶囊（链接 / 设备码可直接点击）；
@@ -19,6 +19,8 @@
 - docs(Ops): **发布手册按现行单一流水线重写**（#311）：`docs/ops/ci-cd.md` 不再描述已删除的 `promote.yml` 与「直接稳定发布」——Release 以 prerelease 创建 → build 矩阵 → 自动发 TestPyPI（`testpypi` environment 无审批）→ `pypi` environment 人工审批（1 名 reviewer、120 分钟 wait timer）后自动提升为 stable / Latest 并发布到 PyPI；以 stable 创建 Release 两个发布 job 都会被跳过且无 `workflow_dispatch`。顺带修 4 处断链 / 断锚（`framework.md` 的 pricing 路径、`design-patterns.md#composite` 与 `vendors.md#vendor-classification` 补显式锚点、`testing.md` 不存在的 `test_usage_recorder.py`）；
 - docs(Issue): 订阅状态面板 Claude 被动采集回访（#300）：正式代理 v0.6.17 实测 GLM（Max 档 5h 48% / 周 27%）与 Antigravity（Gemini weekly / Claude+GPT 窗口）两家真实数据在位、无「未启用」回归；Claude 行自 15:52 重启以来无订阅流量，正确显示「等待首个请求」（v0.6.3 已实测点亮，被动链路此后未改动）；
 - feat(Dashboard): 全部 `/api/` 请求经统一的 `apiFetch` 附带 admin token（与 Config 页共用 localStorage 键），为远程 `token` 模式与写穿鉴权铺路。
+- feat(dashboard): **表格列宽随容器收缩（水位填充）**：Config 页列表表与 Sessions 表的列宽 token 拆为「理想宽度」与「下限」（`--col-*` / `--col-*-min`，Sessions 同理，下限 = 表头实测宽）；新增纯函数 `fitColumnWidths` 按容器宽度拟合——各列按理想宽度比例缩放，触底的列钉在下限、余下列重新分配，Σ 不超过容器宽；`ConfigTab.fitColumns` 在每次渲染后与 `ResizeObserver` 中执行（Sessions 表复用同一函数）。效果：Models 页定价表从约 1130px 以下就出横向滚动条，降到约 870px（Σ表头下限）以内都无滚动条、表头无截断，列随浏览器宽度动态伸缩；只有容器窄于 Σ下限 才滚动。实测 `table-layout: fixed` 下 `<col>` / `<th>` 宽度含 `min()` / `max()` 会被浏览器当作 auto，纯 CSS 方案不可行，故走 JS；
+- fix(dashboard): **列宽变化后立即同步截断 tooltip**：`syncTruncTitles` 改为可指定范围（Config 根 / 任意表格容器），每次拟合后为溢出的单元格与表头补 `title`、不再溢出时撤掉，不再等悬停；Sessions 表同样走这条路径；
 
 ## [v0.6.18](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.18) - 2026-12-08
 
