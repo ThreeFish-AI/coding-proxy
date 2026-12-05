@@ -157,6 +157,10 @@ class ModelConcurrencyController:
     def __init__(self, config: ZhipuConcurrencyConfig | None) -> None:
         self._config = config
         self._slots: dict[str, _ConcurrencySlot] = {}
+        # 显式配置了上限的模型预建槽位：不必等首个请求就出现在 Model Calling 实时状态里
+        if config is not None:
+            for model in config.models:
+                self._get_or_create_slot(model)
 
     @property
     def mode(self) -> Literal["monitor", "limited"]:
