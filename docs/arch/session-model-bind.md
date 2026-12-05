@@ -38,11 +38,11 @@
 
 ## 3. 可绑定目录与配置（[config-reference.md](config-reference.md) 为参数权威）
 
-下拉选项 = **内置 vendor 目录 ∪ pricing 行（仅 native vendor）∪ `bindable_models` 显式条目**（三者均按激活 vendor 过滤），合成于 app 构建时（[model_catalog.py](../../src/coding/proxy/vendors/model_catalog.py)）：
+下拉选项 = **内置 vendor 目录 ∪ pricing 行 ∪ `bindable_models` 显式条目**（三者均按激活 vendor 过滤），合成于 app 构建时（[model_catalog.py](../../src/coding/proxy/vendors/model_catalog.py)）：
 
 ```yaml
 session_policies:
-  # 可绑定模型显式定制层；空清单 = 整体关闭模型绑定（含内置目录）
+  # 可绑定模型显式定制层；空清单 = 不做定制（内置目录与 pricing 派生条目照常生效）
   bindable_models:
     - label: "Opus 4.6"          # UI 显示名（唯一）
       model: "claude-opus-4-6"   # 覆盖目标模型名（唯一）
@@ -51,13 +51,15 @@ session_policies:
 ```
 
 - 合成规则：按 `model` 去重；config 同名条目覆盖 `label`/`tiers`（`tiers` 留空继承内置归属值），`exclude: true` 剔除内置同名条目；纯自定义条目原样保留（`vendor: custom`，tiers 留空 = 沿用全局链路顺序）。
-- **pricing 派生条目**：native 系 vendor（zhipu/minimax/kimi/doubao/xiaomi/alibaba）的已配价模型即时进目录（label = model 名，tiers 归属该 vendor），填补内置目录的发版滞后；与内置/config 同名时让位。
+- **pricing 派生条目**：vendor 在激活链且 model 以该 vendor 原生前缀族开头的已配价行即时进目录（tiers 归属该 vendor），填补内置目录的发版滞后：anthropic 的 `claude-*`（如 haiku-5-5、fable-5-2）与 native 系 vendor（zhipu/minimax/kimi/doubao/xiaomi/alibaba）的模型在 Models 页配价即入下拉；copilot / antigravity / gemini 等无前缀族的 vendor 行记的是上游回报名，不派生。与内置/config 同名时让位。
+- **label 优先级**：`bindable_models` 显式 label > pricing 行 `label`（Models 页 Label 列，按 `offline_key` 归一后与目录条目互配，日期快照别名行的 label 同样生效）> 内置目录 label > model 名。
+- **排序**：按归属 vendor 在激活链（`tiers`，即订阅状态页的 vendor 顺序）中的位次分组，组内按模型名解析的版本号降序（越新越靠前），同版本保持内置 → pricing → config 的合成顺序；归属 vendor 不在链上的中继条目与无归属的 custom 条目排最后。
 - **下线（`pricing.*.online: false`）**：模型带 `offline` 标记——不进下拉，`PUT /api/session-vendor` 拒绝新绑（400，文案指明 offline）；executor 链头解析与热切换迁移消费含下线的全量清单（`get_known_models()`），已绑会话保留并继续由归属 vendor 优先承接（Sessions 页显示 `(off-list)`）；成本照常计价，identity 规则保留。
 - **pricing 行不可删除**：Config 页与 `PUT /api/config`、CLI `config set` / `config reset` 对任何会使 (vendor, model) 行消失的保存一律拒绝（错误只带条数不回显值；`config import` 整体替换除外）。Config 页已保存行以「下线/上线」替代删除，vendor/model 只读，「恢复默认价格」保留自定义行。
 - **identity 映射规则自动合成**：合成目录中 native 系 vendor（zhipu/minimax/kimi/doubao/xiaomi/alibaba）的模型在 app 构建时自动获得 `pattern=target=model` 规则（custom 条目按归属 tiers 或原生前缀族归属），无需手工配置，杜绝 ModelMapper default 回退静默改写；已被用户显式映射规则（exact/通配/正则）覆盖的模型跳过合成，用户规则优先。
 - 未知名（不在任何原生前缀族，如自定义微调模型名）绑定到 native 系 vendor 需配套显式 `model_mapping` 规则，否则门控不放行（native 系对未知名的 default 回退是静默改写而非透传，不放行是刻意防错）；anthropic 真透传 vendor 对未知名仍放行。
 - 合成目录外的模型无法通过 API 绑定（PUT 校验返回 400）。
-- 内置目录是发版节奏的静态快照：native vendor 的新模型配价（pricing 行）即入下拉，或经自定义条目即时自救（自动获得 identity 规则）。
+- 内置目录是发版节奏的静态快照：新模型在 Models 页配价（pricing 行）即入下拉，或在 `bindable_models` 加自定义条目即时自救。
 
 ## 4. API 与 CLI
 

@@ -2,6 +2,17 @@
 
 本文件基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 规范维护，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.6.20](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.20) - 2026-12-05
+
+> 本版主轴：Models 页配价即进 Model Bind 下拉（anthropic 新型号不再需要改内置目录或 `bindable_models`），Models 页新增 Label 列美化下拉展示名，下拉按 vendor 分组排序；Model Mapping 子页签按 target 设置每模型并发度。
+
+- fix(model-bind): **anthropic 的 pricing 行配价即进 Model Bind 下拉**：此前派生条目只取 native 系 vendor（zhipu/minimax/kimi/doubao/xiaomi/alibaba），anthropic 的 `claude-haiku-5-5` 等新型号既不在内置目录 `_ANTHROPIC`、也不派生，Models 页看得到、Session 页 Model Bind 下拉选不到；现派生条件改为「vendor 在激活链 且 model 以该 vendor 原生前缀族开头」，copilot / antigravity / gemini 等无前缀族 vendor 的行（上游回报名）仍不派生，identity 规则合成范围不变（anthropic 仍恒等透传）；
+- feat(models): **Models 页新增 Label 列**：`ModelPricingEntry` 增 `label`（默认空），表格在 Model 右侧显示 Label、行展开可编辑（已保存行仅 vendor / model 锁定，label 可改）；Model Bind 下拉的 label 优先级为 `bindable_models` 显式 label > pricing 行 label（按 `offline_key` 归一互配，日期快照别名行的 label 同样生效）> 内置目录 label > model 名；
+- feat(model-bind): **下拉按 vendor 分组排序**：先按归属 vendor 在激活链（`tiers`，即订阅状态页顺序）中的位次分组，组内按模型版本号降序，同版本保持内置 → pricing → config 的合成顺序；归属 vendor 不在链上的中继条目与无归属 custom 条目排最后（此前为跨 vendor 全局按版本排序）；
+- feat(config): **Model Mapping 子页签按 target 设置每模型并发度**：支持并发配置的 vendor（zhipu）每条规则的 target 多一列「Concurrency」（留空 = 沿用 `default`，单元格显示「默认 N」），行展开可填 1–20；读写 `vendors.<type>.concurrency.models[target]`，与 Overview Model Calling 的内联编辑同一份数据，编辑计入该 vendor 子页签与 Model Mapping 三级页签的 dirty；anthropic 等 monitor 模式 vendor 无此列、并发不受限；全局 Model Mapping 页不加列（规则作用域为 All 时无法确定写哪一个 vendor）；
+- feat(zhipu): **显式配置上限的模型预建并发槽位**：不必等首个请求就出现在 Model Calling 实时状态里（`limit=N, in_use=0`）；未显式配置的模型仍惰性创建，monitor 模式不变；
+- docs: [session-model-bind.md](docs/arch/session-model-bind.md)、[config-reference.md](docs/arch/config-reference.md) 同步派生范围、label 优先级、分组排序与并发度编辑入口；
+
 ## [v0.6.19](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.19) - 2026-12-05
 
 > 本版主轴：一次性收口 13 个存量 Issue——配置迁移（I-001）遗留的 6 个 follow-up（#282 ~ #287）、Antigravity 会话标题系列 4 个（#326 ~ #329）、发布手册过时（#311）与订阅状态真机回访（#300）；Dashboard 表格列宽随容器按比例伸缩（#354）。

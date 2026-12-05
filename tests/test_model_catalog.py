@@ -150,26 +150,84 @@ class TestPricingDerivedCatalog:
         )
         assert "offline" not in derived
 
-    def test_non_native_vendor_pricing_not_derived(self):
+    def test_anthropic_priced_claude_derives_entry(self):
+        """anthropic 行配价即入目录：haiku-5-5 等新型号无需改内置目录或 bindable_models."""
+        cat = compose_bindable_catalog(
+            ["zhipu", "anthropic"], [], [_price("anthropic", "claude-haiku-5-5")]
+        )
+        derived = next(e for e in cat if e["model"] == "claude-haiku-5-5")
+        assert (derived["label"], derived["vendor"], derived["tiers"]) == (
+            "claude-haiku-5-5",
+            "anthropic",
+            ["anthropic"],
+        )
+
+    def test_non_native_prefix_pricing_not_derived(self):
+        """非本 vendor 原生前缀族、无前缀族 vendor 与未激活 vendor 的行不派生."""
         cat = compose_bindable_catalog(
             ["zhipu", "anthropic"],
             [_cfg("A", "glm-5.3")],
             [
-                _price("anthropic", "claude-x-9"),
+                _price("anthropic", "glm-x-9"),
                 _price("gemini", "gemini-x-9"),
-                _price("copilot", "copilot-x"),
+                _price("copilot", "claude-haiku-4.5"),
+                _price("kimi", "kimi-k3"),
             ],
         )
         models = {e["model"] for e in cat}
-        assert "claude-x-9" not in models
-        assert "gemini-x-9" not in models
-        assert "copilot-x" not in models
+        assert not {"glm-x-9", "gemini-x-9", "claude-haiku-4.5", "kimi-k3"} & models
 
     def test_inactive_vendor_pricing_not_derived(self):
         cat = compose_bindable_catalog(
             ["zhipu"], [_cfg("A", "glm-5.3")], [_price("kimi", "kimi-k3")]
         )
         assert all(e["model"] != "kimi-k3" for e in cat)
+
+    def test_pricing_label_used_on_derived_entry(self):
+        row = ModelPricingEntry(
+            vendor="anthropic", model="claude-haiku-5-5", label="Haiku 5.5"
+        )
+        cat = compose_bindable_catalog(["anthropic"], [], [row])
+        derived = next(e for e in cat if e["model"] == "claude-haiku-5-5")
+        assert derived["label"] == "Haiku 5.5"
+
+    def test_pricing_label_overrides_builtin_label(self):
+        """pricing label 覆盖内置 label；日期快照别名行的 label 经 offline_key 归一后同样生效."""
+        cat = compose_bindable_catalog(
+            ["anthropic"],
+            [],
+            [
+                ModelPricingEntry(
+                    vendor="anthropic",
+                    model="claude-haiku-4-5-20251001",
+                    label="Haiku 4.5",
+                )
+            ],
+        )
+        builtin = next(e for e in cat if e["model"] == "claude-haiku-4-5")
+        assert builtin["label"] == "Haiku 4.5"
+
+    def test_pricing_label_priority_below_config(self):
+        cat = compose_bindable_catalog(
+            ["anthropic"],
+            [_cfg("我的 Haiku", "claude-haiku-5-5")],
+            [
+                ModelPricingEntry(
+                    vendor="anthropic", model="claude-haiku-5-5", label="Haiku 5.5"
+                )
+            ],
+        )
+        derived = next(e for e in cat if e["model"] == "claude-haiku-5-5")
+        assert derived["label"] == "我的 Haiku"
+
+    def test_empty_pricing_label_falls_back(self):
+        cat = compose_bindable_catalog(
+            ["anthropic"],
+            [],
+            [ModelPricingEntry(vendor="anthropic", model="claude-opus-5-5", label="")],
+        )
+        builtin = next(e for e in cat if e["model"] == "claude-opus-5-5")
+        assert builtin["label"] == "Opus 5.5"
 
     def test_priced_builtin_model_deduped_builtin_label_wins(self):
         cat = compose_bindable_catalog(
@@ -247,21 +305,37 @@ class TestPricingDerivedCatalog:
         cat = compose_bindable_catalog(["zhipu"], [], [_price("zhipu", "glm-5.5")])
         assert any(e["model"] == "glm-5.5" and e["vendor"] == "zhipu" for e in cat)
 
-    def test_catalog_sorted_newest_version_first(self):
-        """下拉顺序 = 模型版本降序（越新越靠前），跨 vendor 全局排序."""
+    def test_catalog_grouped_by_active_vendor_then_version(self):
+        """下拉顺序 = 按激活链 vendor 位次分组（订阅状态顺序），组内版本降序."""
         cat = compose_bindable_catalog(
-            ["zhipu", "anthropic", "minimax"],
-            [],
-            [_price("zhipu", "glm-5.5"), _price("minimax", "minimax-m2.7")],
+            ["anthropic", "zhipu", "minimax"],
+            [_cfg("自定义", "my-model", ["zhipu"]), _cfg("无归属", "orphan")],
+            [_price("anthropic", "claude-haiku-5-5")],
         )
-        versions = [model_version(e["model"]) for e in cat]
-        known = [v for v in versions if v]
-        assert known == sorted(known, reverse=True)
-        # 版本号 (5,5) 的三者并列最新，排头；glm-4.7 之类老版本必在其后
-        assert model_version(cat[0]["model"]) == (5, 5)
-        assert [e["model"] for e in cat].index("glm-4.7") > [
-            e["model"] for e in cat
-        ].index("glm-5.4")
+        models = [e["model"] for e in cat]
+        # anthropic 组：同版本 (5,5) 内置条目先于 pricing 派生条目
+        assert models[:3] == [
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+            "claude-haiku-5-5",
+        ]
+        assert models.index("claude-haiku-4-5") < models.index("glm-5.4")
+        assert models.index("glm-4.7") < models.index("minimax-m2.7")
+        # 无归属 custom 排最后；归属 vendor 在链上的 custom 按归属分组
+        assert models[-1] == "orphan"
+        assert models.index("my-model") < models.index("minimax-m2.7")
+
+    def test_catalog_group_order_follows_active_vendor_order(self):
+        cat = compose_bindable_catalog(["zhipu", "anthropic"], [])
+        assert cat[0]["vendor"] == "zhipu"
+        assert {e["vendor"] for e in cat if e["model"].startswith("glm-")} == {"zhipu"}
+
+    def test_relay_entry_ranks_after_active_chain(self):
+        """anthropic 出链、copilot 中继承接的 claude-* 条目排在链上 vendor 组之后."""
+        cat = compose_bindable_catalog(["zhipu", "copilot"], [])
+        models = [e["model"] for e in cat]
+        assert models[-1].startswith("claude-")
+        assert all(m.startswith("glm-") for m in models[:10])
 
     def test_offline_derived_model_keeps_identity_rule(self):
         """下线模型保留 identity 规则：已绑会话继续 exact 命中原名，不被回退改写."""
