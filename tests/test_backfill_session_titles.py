@@ -83,9 +83,9 @@ class TestLoadUserTexts:
         )
         texts = backfill.load_user_texts(path)
         assert len(texts) == 2
-        from coding.proxy.routing.executor import _derive_title_from_user_texts
+        from coding.proxy.routing.session_title import derive_title_from_user_texts
 
-        assert _derive_title_from_user_texts(texts) == "/commit fix: 修复标题"
+        assert derive_title_from_user_texts(texts) == "/commit fix: 修复标题"
 
     def test_collects_text_blocks_from_list_content(self, tmp_path):
         path = _write_transcript(

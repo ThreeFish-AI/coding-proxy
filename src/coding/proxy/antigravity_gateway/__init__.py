@@ -15,7 +15,8 @@ Antigravity）、上游（Antigravity 服务端）均不同，公共机制经
 - :mod:`.config`    — ``AntigravityGatewayConfig`` 配置模型
 - :mod:`.operation` — v1internal 冒号方法路径 → 规范操作名
 - :mod:`.envelope`  — v1internal 信封旁路解析（请求/响应/流式累加器）
-- :mod:`.title`     — 会话标题推导（首个 user 回合的 ``<USER_REQUEST>`` 内文）
+- :mod:`.title`     — 会话标题推导（首个 user 回合的 ``<USER_REQUEST>`` 内文；压缩块里的
+  ``<INITIAL_USER_REQUEST>`` 与 sub-agent 派发消息同样成题，见模块说明）
 - :mod:`.handler`   — ``AntigravityGatewayHandler`` 透传核心
 - :mod:`.routes`    — ``register_antigravity_gateway_routes`` FastAPI 集成
 """

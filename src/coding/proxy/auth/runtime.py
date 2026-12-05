@@ -7,8 +7,9 @@ import enum
 import logging
 import time
 from collections.abc import Callable
+from typing import Any
 
-from .providers.base import OAuthProvider
+from .providers.base import LoginPrompt, OAuthProvider
 from .store import TokenStoreManager
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,10 @@ class RuntimeReauthCoordinator:
         行为由 ``tests/test_generations_app.py`` 锁定。重命名属性、加
         ``__slots__`` 或改动数据结构时必须同步 ``_relay_reauth`` /
         ``_finish_relay`` / ``_forward_tokens``。
+
+    登录进行中时 ``get_status()`` 带 ``prompt``（授权链接 / 设备码，#283）：
+    Dashboard 与 CLI 据此回显「用户接下来要做什么」，不再依赖服务进程所在
+    主机的浏览器弹出。prompt 只含公开的授权 URL 与用户码，不含任何 token。
     """
 
     def __init__(
@@ -66,6 +71,7 @@ class RuntimeReauthCoordinator:
         }
         self._last_error: dict[str, str] = {}
         self._last_completed: dict[str, float] = {}
+        self._prompts: dict[str, LoginPrompt] = {}
 
     async def request_reauth(self, provider_name: str) -> None:
         """请求对指定 provider 进行重认证（幂等，后台执行）.
@@ -91,9 +97,17 @@ class RuntimeReauthCoordinator:
             self._states[provider_name] = ReauthState.PENDING
             logger.info("开始 %s 重认证...", provider_name)
 
+            def _on_prompt(prompt: LoginPrompt) -> None:
+                self._prompts[provider_name] = prompt
+                logger.info(
+                    "%s 重认证等待用户授权: %s",
+                    provider_name,
+                    prompt.auth_url or prompt.verification_url or "",
+                )
+
             try:
                 provider = self._providers[provider_name]
-                tokens = await provider.login()
+                tokens = await provider.login(on_prompt=_on_prompt)
                 self._token_store.set(provider_name, tokens)
 
                 # 调用热更新回调
@@ -114,17 +128,22 @@ class RuntimeReauthCoordinator:
                 self._states[provider_name] = ReauthState.FAILED
                 self._last_error[provider_name] = str(exc)
                 logger.error("%s 重认证失败: %s", provider_name, exc)
+            finally:
+                self._prompts.pop(provider_name, None)
 
-    def get_status(self) -> dict[str, dict[str, str]]:
-        """返回所有 provider 的重认证状态."""
-        result = {}
+    def get_status(self) -> dict[str, dict[str, Any]]:
+        """返回所有 provider 的重认证状态（进行中带 ``prompt``）."""
+        result: dict[str, dict[str, Any]] = {}
         for name in self._providers:
-            info: dict[str, str] = {"state": self._states[name].value}
+            info: dict[str, Any] = {"state": self._states[name].value}
             if name in self._last_error:
                 info["error"] = self._last_error[name]
             if name in self._last_completed:
                 info["completed_ago_seconds"] = str(
                     int(time.monotonic() - self._last_completed[name])
                 )
+            prompt = self._prompts.get(name)
+            if prompt is not None and self._states[name] is ReauthState.PENDING:
+                info["prompt"] = prompt.as_dict()
             result[name] = info
         return result

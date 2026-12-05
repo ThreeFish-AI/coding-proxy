@@ -316,23 +316,18 @@ class AntigravityGatewayHandler:
         驱动进入 Sessions 页，首写胜出与延迟补写的语义见
         ``TokenLogger.set_session_title``。不成题时本模块只留 DEBUG 原因码
         （见 :mod:`.title`），供真机核对 wire 形态；豁免前缀命中时，共用的
-        推导器会按 cc 链路既有口径，在 ``routing.executor`` 的 DEBUG 日志里
+        推导器会按 cc 链路既有口径，在 ``routing.session_title`` 的 DEBUG 日志里
         记录候选前 60 字符。
         """
         if self._usage_recorder is None or not envelope.session_key:
             return
-        if envelope.client_title:
-            logger.debug(
-                "antigravity gateway envelope carries client title: session=%s len=%d",
-                envelope.log_key,
-                len(envelope.client_title),
-            )
         if not envelope.user_texts:
             logger.debug(
                 "antigravity gateway session title not derived: session=%s "
-                "reason=NO_USER_CONTENT roles=%s",
+                "reason=NO_USER_CONTENT roles=%s request_type=%s",
                 envelope.log_key,
                 ",".join(envelope.content_roles),
+                envelope.request_type or "-",
             )
             return
         try:
@@ -353,9 +348,11 @@ class AntigravityGatewayHandler:
             )
             return
         logger.debug(
-            "antigravity gateway session title not derived: session=%s reason=%s",
+            "antigravity gateway session title not derived: session=%s reason=%s "
+            "request_type=%s",
             envelope.log_key,
             reason,
+            envelope.request_type or "-",
         )
 
     async def _record_usage(

@@ -1,4 +1,9 @@
-"""Google OAuth2 Authorization Code Flow — 本地回调服务器."""
+"""Google OAuth2 Authorization Code Flow — 本地回调服务器.
+
+回调等待全程 ``asyncio``（``asyncio.start_server`` + 超时），不再在事件循环里
+同步跑 ``HTTPServer.handle_request()``：此前 ``POST /api/reauth/google`` 一次
+请求即可把整个代理的事件循环挂起最多 2 分钟（#283）。
+"""
 
 from __future__ import annotations
 
@@ -6,14 +11,13 @@ import asyncio
 import logging
 import secrets
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Any
+from collections.abc import Callable
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
 
 from ..store import ProviderTokens
-from .base import OAuthProvider
+from .base import LoginPrompt, OAuthProvider
 
 logger = logging.getLogger(__name__)
 
@@ -36,61 +40,122 @@ _SCOPES = [
 ]
 _REQUIRED_SCOPE_SET = frozenset(_SCOPES)
 
+LOGIN_TIMEOUT_SECONDS = 120.0
+# 回调请求（请求行 + 头部）的最大读取量：浏览器只发一个 GET，超量即视为异常流量
+_MAX_REQUEST_BYTES = 16 * 1024
+_MAX_REQUEST_SECONDS = 10.0
 
-class _CallbackHandler(BaseHTTPRequestHandler):
-    """OAuth 回调 HTTP 处理器.
 
-    使用实例级 result dict 避免类属性在并发场景下的交叉污染.
-    """
+class _CallbackResult:
+    """一次登录的回调结果（auth_code / state / error 三者至多一个非空）."""
 
-    def __init__(
-        self, *args: Any, result: dict[str, str | None], **kwargs: Any
-    ) -> None:
+    def __init__(self) -> None:
+        self.auth_code: str | None = None
+        self.state: str | None = None
+        self.error: str | None = None
+        self.done = asyncio.Event()
+
+
+class _CallbackServer:
+    """loopback 回调服务器：``asyncio.start_server`` 绑定 127.0.0.1 随机端口."""
+
+    def __init__(self, result: _CallbackResult, expected_state: str) -> None:
         self._result = result
-        super().__init__(*args, **kwargs)
+        self._expected_state = expected_state
+        self._server: asyncio.AbstractServer | None = None
+        self.port = 0
 
-    def do_GET(self) -> None:
-        parsed = urlparse(self.path)
+    async def start(self) -> str:
+        """启动并返回 ``redirect_uri``."""
+        self._server = await asyncio.start_server(
+            self._handle,
+            "127.0.0.1",
+            0,  # port 0：由 OS 分配，避免 TOCTOU 竞态
+        )
+        self.port = self._server.sockets[0].getsockname()[1]
+        return f"http://127.0.0.1:{self.port}/callback"
+
+    async def _handle(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        try:
+            request_line = await asyncio.wait_for(
+                reader.readline(), timeout=_MAX_REQUEST_SECONDS
+            )
+            # 读完头部（到空行为止），上限 _MAX_REQUEST_BYTES；回调 GET 无 body
+            size = len(request_line)
+            while True:
+                line = await asyncio.wait_for(
+                    reader.readline(), timeout=_MAX_REQUEST_SECONDS
+                )
+                size += len(line)
+                if line in (b"\r\n", b"\n", b"") or size > _MAX_REQUEST_BYTES:
+                    break
+            await self._dispatch(request_line.decode("latin-1"), writer)
+        except (TimeoutError, ConnectionError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except ConnectionError:
+                pass
+
+    async def _dispatch(self, request_line: str, writer: asyncio.StreamWriter) -> None:
+        parts = request_line.split()
+        target = parts[1] if len(parts) > 1 else "/"
+        parsed = urlparse(target)
         params = parse_qs(parsed.query)
-
-        if parsed.path == "/callback":
-            if "error" in params:
-                self._result["error"] = params["error"][0]
-                self._respond("授权失败，请关闭此页面返回终端。")
-            elif "code" in params and "state" in params:
-                self._result["auth_code"] = params["code"][0]
-                self._result["state"] = params["state"][0]
-                self._respond("授权成功！请关闭此页面返回终端。")
-            else:
-                self._respond("无效的回调参数。")
+        if parsed.path != "/callback":
+            await self._respond(writer, "404 Not Found", "无效的路径。")
+            return
+        result = self._result
+        if "error" in params:
+            result.error = params["error"][0]
+            await self._respond(writer, "200 OK", "授权失败，请关闭此页面返回终端。")
+        elif "code" in params and "state" in params:
+            result.auth_code = params["code"][0]
+            result.state = params["state"][0]
+            await self._respond(writer, "200 OK", "授权成功！请关闭此页面返回终端。")
         else:
-            self.send_response(404)
-            self.end_headers()
+            await self._respond(writer, "200 OK", "无效的回调参数。")
+        result.done.set()
 
-    def _respond(self, message: str) -> None:
-        self.send_response(200)
-        self.send_header("content-type", "text/html; charset=utf-8")
-        self.end_headers()
-        self.wfile.write(f"<html><body><h2>{message}</h2></body></html>".encode())
+    @staticmethod
+    async def _respond(writer: asyncio.StreamWriter, status: str, message: str) -> None:
+        body = f"<html><body><h2>{message}</h2></body></html>".encode()
+        writer.write(
+            b"HTTP/1.1 " + status.encode("latin-1") + b"\r\n"
+            b"content-type: text/html; charset=utf-8\r\n"
+            b"content-length: " + str(len(body)).encode() + b"\r\n"
+            b"connection: close\r\n\r\n" + body
+        )
+        await writer.drain()
 
-    def log_message(self, format: str, *args: Any) -> None:
-        pass  # 静默 HTTP 日志
+    async def close(self) -> None:
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
 
 
 class GoogleOAuthProvider(OAuthProvider):
     """Google OAuth2 Authorization Code Flow 实现.
 
-    启动本地 HTTP 回调服务器捕获 authorization code，
-    交换为 access_token + refresh_token。
+    启动本地 asyncio 回调服务器捕获 authorization code，
+    交换为 access_token + refresh_token。等待全程异步且带超时，不阻塞事件循环。
     """
 
     def __init__(
         self,
         client_id: str = _DEFAULT_CLIENT_ID,
         client_secret: str = _DEFAULT_CLIENT_SECRET,
+        *,
+        login_timeout: float = LOGIN_TIMEOUT_SECONDS,
     ) -> None:
         self._client_id = client_id
         self._client_secret = client_secret
+        self._login_timeout = login_timeout
         self._http = httpx.AsyncClient(timeout=httpx.Timeout(30.0))
 
     def get_name(self) -> str:
@@ -101,22 +166,21 @@ class GoogleOAuthProvider(OAuthProvider):
         granted = {item for item in scope.split() if item}
         return _REQUIRED_SCOPE_SET.issubset(granted)
 
-    async def login(self) -> ProviderTokens:
-        """执行 Google OAuth2 Code Flow，返回 Token."""
+    async def login(
+        self,
+        *,
+        on_prompt: Callable[[LoginPrompt], None] | None = None,
+        open_browser: bool = True,
+    ) -> ProviderTokens:
+        """执行 Google OAuth2 Code Flow，返回 Token.
+
+        ``on_prompt`` 在打开浏览器前收到授权链接；``open_browser=False`` 时只回传
+        不弹浏览器。超过 ``login_timeout`` 仍未收到回调 → ``RuntimeError``。
+        """
         state = secrets.token_urlsafe(32)
-        result: dict[str, str | None] = {
-            "auth_code": None,
-            "state": None,
-            "error": None,
-        }
-
-        def _make_handler(*args: Any, **kwargs: Any) -> _CallbackHandler:
-            return _CallbackHandler(*args, result=result, **kwargs)
-
-        # 绑定到 port 0，由 OS 分配可用端口，避免 TOCTOU 竞态
-        server = HTTPServer(("127.0.0.1", 0), _make_handler)
-        redirect_port = server.server_address[1]
-        redirect_uri = f"http://127.0.0.1:{redirect_port}/callback"
+        result = _CallbackResult()
+        server = _CallbackServer(result, state)
+        redirect_uri = await server.start()
 
         params = urlencode(
             {
@@ -131,35 +195,38 @@ class GoogleOAuthProvider(OAuthProvider):
         )
         auth_url = f"{_AUTH_URL}?{params}"
 
+        prompt = LoginPrompt(provider="google", auth_url=auth_url)
         logger.info("请在浏览器中完成 Google 授权")
         print("\n  🔗 请在浏览器中访问以下链接完成授权:\n")
         print(f"  {auth_url}\n")
+        if on_prompt is not None:
+            try:
+                on_prompt(prompt)
+            except Exception as exc:  # 回显失败不影响登录流程本身
+                logger.debug("login prompt callback failed: %s", type(exc).__name__)
+        if open_browser:
+            import webbrowser
 
-        # 打开浏览器
-        import webbrowser
+            webbrowser.open(auth_url)
 
-        webbrowser.open(auth_url)
+        try:
+            await asyncio.wait_for(result.done.wait(), timeout=self._login_timeout)
+        except TimeoutError:
+            raise RuntimeError("Google OAuth 超时，请重试") from None
+        finally:
+            await server.close()
 
-        # 等待回调
-        for _ in range(120):  # 最多等 2 分钟
-            server.handle_request()
-            if result["auth_code"] or result["error"]:
-                break
-            await asyncio.sleep(1)
+        if result.error:
+            raise RuntimeError(f"Google OAuth 错误: {result.error}")
 
-        server.server_close()
-
-        if result["error"]:
-            raise RuntimeError(f"Google OAuth 错误: {result['error']}")
-
-        if not result["auth_code"]:
+        if not result.auth_code:
             raise RuntimeError("Google OAuth 超时，请重试")
 
-        if result["state"] != state:
+        if result.state != state:
             raise RuntimeError("OAuth state 不匹配，可能遭受 CSRF 攻击")
 
         # 交换 code → token
-        return await self._exchange_code(result["auth_code"], redirect_uri)
+        return await self._exchange_code(result.auth_code, redirect_uri)
 
     async def _exchange_code(self, code: str, redirect_uri: str) -> ProviderTokens:
         """将 authorization code 交换为 access_token + refresh_token."""

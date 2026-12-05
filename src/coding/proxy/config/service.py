@@ -75,6 +75,7 @@ from .secrets import (
     strip_section_secrets,
 )
 from .store import (
+    MAX_HISTORY,
     ConfigStore,
     RevisionConflict,
     SecretRecord,
@@ -572,6 +573,13 @@ class ConfigService:
                         txn, snap, plan, cipher, sorted({*sections, *reset}), reset
                     )
                     revisions = dict(txn.snapshot.revisions)
+                    if changed or changed_secrets:
+                        # 变更历史与业务写入同事务落库（#286）；回滚本身也记一条
+                        txn.record_history(
+                            actor=actor,
+                            sections=changed,
+                            secret_paths=changed_secrets,
+                        )
             if not moved:
                 break
         else:
@@ -887,6 +895,60 @@ class ConfigService:
                 records[path] = SecretRecord(kind="empty")
                 cleared.append(path)
         return cleared
+
+    # ── 变更历史 / 回滚（#286） ──────────────────────────────
+
+    def history(self, limit: int | None = None) -> list[dict]:
+        """变更历史（新 → 旧），每条附与当前存储的差异 section 列表（供 UI 预览）."""
+        rows = self.store.history(limit or MAX_HISTORY)
+        if not rows:
+            return rows
+        current = self.store.snapshot().sections
+        for row in rows:
+            row["diff"] = _history_diff(row["snapshot"], current)
+        return rows
+
+    def history_entry(self, history_id: int, *, mode: str = "after") -> dict | None:
+        """单条历史 + 与当前存储的差异（``mode`` 决定目标快照，见 :meth:`rollback_payload`）."""
+        rows = self.store.history()
+        entry = next((r for r in rows if r["id"] == history_id), None)
+        if entry is None:
+            return None
+        target = _target_snapshot(rows, history_id, mode)
+        current = self.store.snapshot().sections
+        entry["diff"] = _history_diff(target, current)
+        entry["target"] = target
+        return entry
+
+    def rollback_payload(self, history_id: int, *, mode: str = "after") -> dict:
+        """把历史快照换算成一次 ``apply_changes`` 载荷（非密钥、可编辑 section）.
+
+        ``mode="after"``：回到该条目**之后**的配置（已知良好检查点）；``mode="before"``：
+        撤销该条目——回到它**之前**的配置（上一条更旧条目的快照；没有更旧条目时即
+        恢复默认）。目标快照里有差异的可编辑 section 写回快照值，当前有覆盖、快照里
+        没有的可编辑 section 一并 reset。bootstrap section 与密钥不在回滚范围（前者仅
+        CLI 可改且需重启，后者快照不含密文）。与当前无差异时抛 ``ValueError``。
+        """
+        if mode not in ("after", "before"):
+            raise ValueError(f"未知回滚模式: {mode}")
+        rows = self.store.history()
+        if not any(r["id"] == history_id for r in rows):
+            raise ValueError(f"历史条目不存在: #{history_id}")
+        target = _target_snapshot(rows, history_id, mode)
+        snap = self.store.snapshot()
+        sections: dict[str, Any] = {}
+        reset: list[str] = []
+        for section in _history_diff(target, snap.sections):
+            if section not in EDITABLE_SECTIONS:
+                continue
+            if section in target:
+                sections[section] = target[section]
+            else:
+                reset.append(section)
+        if not sections and not reset:
+            raise ValueError(f"#{history_id} 的目标配置与当前无差异")
+        revisions = {s: snap.revision(s) for s in [*sections, *reset]}
+        return {"revisions": revisions, "sections": sections, "reset": reset}
 
     # ── CLI 辅助 ──────────────────────────────────────────────
 
@@ -1227,3 +1289,20 @@ __all__ = [
     "ChangeResult",
     "boundary_errors",
 ]
+
+
+def _target_snapshot(rows: list[dict], history_id: int, mode: str) -> dict[str, Any]:
+    """回滚目标快照：``after`` 取该条目自己的；``before`` 取更旧一条的（无则 {} = 默认）.
+
+    ``rows`` 新 → 旧；已被裁剪掉的更旧历史视同「之前即默认」。
+    """
+    if mode == "after":
+        return next((r["snapshot"] for r in rows if r["id"] == history_id), {})
+    older = next((r["snapshot"] for r in rows if r["id"] < history_id), {})
+    return older
+
+
+def _history_diff(snapshot: Mapping[str, Any], current: Mapping[str, Any]) -> list[str]:
+    """快照与当前存储之间取值不同的 section（含一侧缺失），按名排序."""
+    names = set(snapshot) | set(current)
+    return sorted(n for n in names if snapshot.get(n) != current.get(n))

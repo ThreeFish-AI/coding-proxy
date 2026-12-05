@@ -1,4 +1,4 @@
-"""HTTP 安全边界：跨站拒绝（L1）、管理面 Host 白名单（L2）、非 Dashboard 响应加固.
+"""HTTP 安全边界：跨站拒绝（L1）、管理面 Host 白名单（L2）、远程管理面策略（L3）、非 Dashboard 响应加固.
 
 - L1（所有路径，含 ``/v1/*`` 与原生透传）：``Sec-Fetch-Site`` 为 cross-site / same-site，
   或带 ``Origin`` 但其主机不在白名单 / 与请求 Host 不一致 → 403。CLI、Claude Code 等
@@ -7,6 +7,13 @@
   loopback ∪ ``server.allowed_hosts`` ∪ 本连接的本机 IP（IP 字面量 Host 无法经 DNS
   rebinding 伪造，覆盖 ``start -h <LAN IP>`` 直连）；带 body 的写请求必须为
   ``application/json``（空 body 放行，兼容 Dashboard / CLI 的 ``POST /api/reset``）。
+- L3（同一管理面范围）：「远程」= 请求 Host 不是 loopback，**或** 连接对端 IP 不是
+  loopback（任一成立即远程；反向代理与代理同机时对端是 127.0.0.1，但转发的 Host 是
+  公网名，仍判远程；反向代理改写 Host 为 loopback 的部署无法区分，须保留原 Host）。
+  ``server.remote_admin``：``deny``（默认）→ 远程访问管理面一律 403，0.0.0.0 部署只暴露
+  代理接口；``token`` → 远程访问非透传 ``/api/*`` 须带有效 ``X-Coding-Proxy-Admin``
+  （Dashboard 页面与静态资源本身不含数据，照常放行，前端把 ``#admin=`` 片段带入的
+  token 附在请求头）。本机 loopback 访问不受 L3 影响（#287）。
 - 除 ``/dashboard*``、``/static/*`` 外的响应在 ``http.response.start`` 追加
   ``CSP: sandbox`` 与 ``nosniff``，透传的上游 HTML 落入 opaque origin；不缓冲响应体，
   SSE / 流式响应不受影响。中间件位于 ServerErrorMiddleware 外层，未处理异常的 500 同样加固。
@@ -20,6 +27,7 @@ import json
 import logging
 import re
 from collections.abc import Iterable
+from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
@@ -33,6 +41,7 @@ logger = logging.getLogger(__name__)
 
 # 管理面恒允许的 Host；测试经 monkeypatch 扩充（运行时按模块属性读取）
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
+REMOTE_ADMIN_POLICIES: tuple[str, ...] = ("deny", "token")
 NATIVE_PASSTHROUGH_PREFIXES: tuple[str, ...] = (
     "/api/openai",
     "/api/gemini",
@@ -132,6 +141,77 @@ def normalize_allowed_hosts(items: Iterable[str]) -> frozenset[str]:
     return frozenset(hosts)
 
 
+def is_loopback_host(host: str) -> bool:
+    """Host 主机名是否 loopback（名称或 IP 字面量，含 IPv4-mapped IPv6）."""
+    if host in LOOPBACK_HOSTS:
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback
+
+
+def peer_ip(scope: Scope) -> str | None:
+    """连接对端 IP；非 IP 字面量（TestClient 的 ``testclient``）或缺失返回 None."""
+    client = scope.get("client")
+    if not client:
+        return None
+    try:
+        return str(ipaddress.ip_address(str(client[0])).compressed)
+    except ValueError:
+        return None
+
+
+def is_remote_request(scope: Scope) -> bool:
+    """远程请求：Host 与对端 IP 任一不是「本机」即远程（见模块说明 L3）.
+
+    「本机」= loopback 或本连接的本机 IP（绑定 LAN IP 后本机经该 IP 直连也算本机，
+    与 L2 的 Host 放行口径一致）；对端无法解析（测试客户端）只看 Host，两者都
+    无法判定时按本机处理。
+    """
+    own_ip = local_ip(scope)
+
+    def _local(host: str | None) -> bool:
+        return host is not None and (is_loopback_host(host) or host == own_ip)
+
+    host_header = _header(scope, b"host")
+    parsed = split_host(host_header) if host_header is not None else None
+    host_local = parsed is None or _local(parsed[0])
+    peer = peer_ip(scope)
+    peer_local = peer is None or _local(peer)
+    return not (host_local and peer_local)
+
+
+class RemoteAdminDenied(Exception):
+    """远程管理面被 ``server.remote_admin=deny`` 拒绝；消息可直接回显."""
+
+
+def admin_surface_level(scope: Scope, app: Any) -> str:
+    """管理面访问级别：本机 → ``"local"``；远程 → ``"token"``（deny 时抛异常）.
+
+    供中间件之外需要按同一口径鉴权的入口复用（如运行时调整的写穿路径）。
+    """
+    if not is_remote_request(scope):
+        return "local"
+    policy = remote_admin_policy(app)
+    if policy != "token":
+        raise RemoteAdminDenied(
+            "远程管理面已禁用（server.remote_admin=deny）；如需远程管理，执行 "
+            "coding-proxy config set server.remote_admin token 后重启，"
+            "或经 SSH 隧道访问 http://127.0.0.1:<port>/dashboard"
+        )
+    return "token"
+
+
+def remote_admin_policy(app: Any) -> str:
+    config = getattr(getattr(app, "state", None), "config", None)
+    policy = getattr(getattr(config, "server", None), "remote_admin", None)
+    return policy if policy in REMOTE_ADMIN_POLICIES else "deny"
+
+
 def local_ip(scope: Scope) -> str | None:
     """本连接的本机 IP（uvicorn 的 ``scope["server"]`` 为已接受套接字的本地地址）."""
     server = scope.get("server")
@@ -178,11 +258,24 @@ def _has_body(scope: Scope) -> bool:
 
 
 class SecurityMiddleware:
-    """纯 ASGI 安全中间件（不读取请求体、不缓冲响应体）."""
+    """纯 ASGI 安全中间件（不读取请求体、不缓冲响应体）.
 
-    def __init__(self, app: ASGIApp, *, allowed_hosts: Iterable[str] = ()) -> None:
+    ``remote_admin`` 每个请求从 ``app.state.config.server`` 读取（随 generation 热切换
+    生效的策略值即当前配置；bootstrap 字段本身仍需重启才能改存储外的运行值）。
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        allowed_hosts: Iterable[str] = (),
+        remote_admin: str = "deny",
+    ) -> None:
         self.app = app
         self.extra_hosts = normalize_allowed_hosts(allowed_hosts)
+        self._remote_admin_default = (
+            remote_admin if remote_admin in REMOTE_ADMIN_POLICIES else "deny"
+        )
 
     def host_allowed(self, host: str, scope: Scope | None = None) -> bool:
         if host in LOOPBACK_HOSTS or host in self.extra_hosts:
@@ -230,7 +323,33 @@ class SecurityMiddleware:
             and not is_json_media_type(_header(scope, b"content-type"))
         ):
             return 415, "invalid_request_error", "请求体必须为 application/json"
+        return self._check_remote(scope, path)
+
+    def _check_remote(self, scope: Scope, path: str) -> tuple[int, str, str] | None:
+        """L3：远程访问管理面按 ``server.remote_admin`` 策略放行 / 拒绝."""
+        if not is_remote_request(scope):
+            return None
+        policy = self._policy(scope)
+        if policy != "token":
+            return (
+                403,
+                "forbidden",
+                "远程管理面已禁用（server.remote_admin=deny）；如需远程管理，执行 "
+                "coding-proxy config set server.remote_admin token 后重启，"
+                "或经 SSH 隧道访问 Dashboard",
+            )
+        if _under(path, "/api") and not _admin_authorized(scope):
+            return 401, "admin_token_required", "远程管理 API 须带 X-Coding-Proxy-Admin"
         return None
+
+    def _policy(self, scope: Scope) -> str:
+        state = getattr(scope.get("app"), "state", None)
+        policy = getattr(
+            getattr(getattr(state, "config", None), "server", None),
+            "remote_admin",
+            None,
+        )
+        return policy if policy in REMOTE_ADMIN_POLICIES else self._remote_admin_default
 
     def _origin_ok(
         self, origin: str, request_host: tuple[str, int | None] | None, scope: Scope
@@ -257,6 +376,25 @@ class SecurityMiddleware:
         if request_host[1] is None:
             return origin_port == _DEFAULT_PORTS[parts.scheme]
         return origin_port == request_host[1]
+
+
+def _admin_authorized(scope: Scope) -> bool:
+    """远程管理 API 的 admin token 校验（常量时间比较；token 文件不可用时一律拒绝）.
+
+    延迟导入避免 config.home → security 的循环；``load_or_create_admin_token`` 只在
+    远程请求路径调用（本机访问不触发 token 文件读取）。
+    """
+    from ..config.home import load_or_create_admin_token
+    from ..config.store import ConfigStoreError
+
+    provided = _header(scope, b"x-coding-proxy-admin")
+    if not provided:
+        return False
+    try:
+        configured = load_or_create_admin_token()
+    except (OSError, ConfigStoreError):
+        return False
+    return admin_token_matches(provided, configured)
 
 
 def _harden_headers(path: str) -> tuple[tuple[bytes, bytes], ...]:
@@ -316,17 +454,25 @@ async def request_validation_handler(
     return JSONResponse(status_code=422, content={"errors": errors})
 
 
-def install_security(app: FastAPI, *, allowed_hosts: Iterable[str] = ()) -> None:
+def install_security(
+    app: FastAPI,
+    *,
+    allowed_hosts: Iterable[str] = (),
+    remote_admin: str = "deny",
+) -> None:
     """安装 :class:`SecurityMiddleware` 与脱敏的 422 handler（create_app / degraded app 共用）.
 
     中间件包在整个 middleware stack 外层（``add_middleware`` 会落在 ServerErrorMiddleware
-    内层，未处理异常的 500 将缺少加固头）。
+    内层，未处理异常的 500 将缺少加固头）。``remote_admin`` 为 app.state.config 缺失时的
+    回退策略（degraded app 按 salvage 出的 server 段传入）。
     """
     hosts = normalize_allowed_hosts(allowed_hosts)
     build_stack = app.build_middleware_stack
 
     def _build() -> ASGIApp:
-        return SecurityMiddleware(build_stack(), allowed_hosts=hosts)
+        return SecurityMiddleware(
+            build_stack(), allowed_hosts=hosts, remote_admin=remote_admin
+        )
 
     app.build_middleware_stack = _build  # type: ignore[method-assign]
     app.add_exception_handler(RequestValidationError, request_validation_handler)
@@ -334,6 +480,13 @@ def install_security(app: FastAPI, *, allowed_hosts: Iterable[str] = ()) -> None
 
 __all__ = [
     "LOOPBACK_HOSTS",
+    "REMOTE_ADMIN_POLICIES",
+    "RemoteAdminDenied",
+    "is_loopback_host",
+    "peer_ip",
+    "is_remote_request",
+    "admin_surface_level",
+    "remote_admin_policy",
     "NATIVE_PASSTHROUGH_PREFIXES",
     "ADMIN_TOKEN_HEADER",
     "SANDBOX_CSP",

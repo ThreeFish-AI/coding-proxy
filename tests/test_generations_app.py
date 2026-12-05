@@ -377,7 +377,7 @@ async def test_pending_reauth_is_handed_over_to_new_generation(monkeypatch):
     started, release = asyncio.Event(), asyncio.Event()
     logins: list[int] = []
 
-    async def fake_login(self) -> ProviderTokens:
+    async def fake_login(self, **kwargs) -> ProviderTokens:
         logins.append(1)
         started.set()
         await release.wait()
@@ -421,7 +421,7 @@ async def test_reauth_finishing_on_retired_generation_updates_later_generations(
     fake_new = "gho_TEST_new_device_flow_token_1111111111"
     started, release = asyncio.Event(), asyncio.Event()
 
-    async def fake_login(self) -> ProviderTokens:
+    async def fake_login(self, **kwargs) -> ProviderTokens:
         started.set()
         await release.wait()
         return ProviderTokens(access_token=fake_new)

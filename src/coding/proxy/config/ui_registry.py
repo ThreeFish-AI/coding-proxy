@@ -132,6 +132,15 @@ REGISTRY: list[FieldSpec] = [
         readonly=True,
     ),
     _f(
+        "server.remote_admin",
+        "Remote Admin",
+        "enum",
+        "远程（非 loopback）访问 Dashboard 与管理 API 的策略：deny 一律 403；token 需 admin token（启动横幅的 Dashboard 链接以 #admin= 片段带入）；修改需经 CLI 并重启",
+        enum=["deny", "token"],
+        group="Server",
+        readonly=True,
+    ),
+    _f(
         "logging.level",
         "Level",
         "enum",

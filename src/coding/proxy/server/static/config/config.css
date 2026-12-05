@@ -141,8 +141,9 @@ span.cfg-map-key { color: var(--text-secondary); }
 }
 .cfg-link:hover { text-decoration: underline; }
 
-/* ── 表格：固定列宽 + 单行省略 ── */
-.cfg-table { table-layout: fixed; width: 100%; min-width: max-content; font-size: 13px; }
+/* ── 表格：列宽按 token 比例收缩（见 table()）+ 单行省略；表格不设 min-width，
+   只有 Σ列下限 > 容器宽度时才出现横向滚动 ── */
+.cfg-table { table-layout: fixed; width: 100%; font-size: 13px; }
 .cfg-table th, .cfg-table td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cfg-table th { background: var(--bg-card); }
 .cfg-table td { padding: 6px 10px; vertical-align: middle; }

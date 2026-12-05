@@ -274,31 +274,35 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
          宽度 ≥ 大写表头实测宽 + 左右 padding，并容纳典型内容；超长内容省略号 + tooltip；
          Model Bind / Client 前移到 Last Active 之后（醒目位），
          合计 1092px：小屏浏览器无需横向滚动即可完整显示 11 列） */
-      --s-session: 110px;
-      --s-title: 96px;
-      --s-time: 110px;
-      --s-req: 94px;
-      --s-tok: 80px;
-      --s-models: 104px;
-      --s-vendors: 90px;
-      --s-latency: 88px;
-      --s-bind: 108px;
-      --s-client: 88px;
-      --s-success: 124px;  /* 「100%」+ 56px 进度条不可压缩，再窄进度条会探出列外触发横向滚动 */
-      /* 表格固定列宽 token（Sessions 与 Config 共用：同一属性同一宽度；
-         宽度 ≥ 大写表头实测宽 + 左右 padding，并容纳典型内容；超长内容省略号 + tooltip） */
-      --col-order: 88px;
-      --col-vendor: 120px;
-      --col-name: 160px;
-      --col-model: 240px;
-      --col-pattern: 240px;
-      --col-target: 200px;
-      --col-list: 200px;
-      --col-state: 128px;
-      --col-currency: 104px;
-      --col-price: 96px;
-      --col-bool: 88px;
-      --col-actions: 128px;
+      /* 表格列宽 token：`--s-*` / `--col-*` 是「理想宽度」（容纳典型内容），`-*-min` 是收缩下限
+         （大写 + letter-spacing 表头的浏览器实测宽，含左右 padding；Success 列须容纳「100%」+ 56px
+         进度条，该单元格 overflow visible，再窄会探出列外触发横向滚动）。
+         表格放不下时各列按理想宽度的比例收缩到下限，放得下时余量归填充列：
+         表格宽度始终等于容器宽度，只有容器窄于 Σ下限 才出现横向滚动（规范见用户级 AGENTS.md「UI Table Design Norms」） */
+      --s-session: 110px;      --s-session-min: 98px;
+      --s-title: 96px;         --s-title-min: 61px;
+      --s-time: 110px;         --s-time-min: 109px;
+      --s-req: 94px;           --s-req-min: 94px;
+      --s-tok: 80px;           --s-tok-min: 76px;
+      --s-models: 104px;       --s-models-min: 79px;
+      --s-vendors: 90px;       --s-vendors-min: 87px;
+      --s-latency: 88px;       --s-latency-min: 87px;
+      --s-bind: 108px;         --s-bind-min: 104px;
+      --s-client: 88px;        --s-client-min: 71px;
+      --s-success: 124px;      --s-success-min: 124px;
+      /* Config 页表格（同一属性与 Sessions 同宽） */
+      --col-order: 88px;       --col-order-min: 81px;
+      --col-vendor: 120px;     --col-vendor-min: 114px;
+      --col-name: 160px;       --col-name-min: 58px;
+      --col-model: 240px;      --col-model-min: 66px;
+      --col-pattern: 240px;    --col-pattern-min: 79px;
+      --col-target: 200px;     --col-target-min: 71px;
+      --col-list: 200px;       --col-list-min: 121px;
+      --col-state: 128px;      --col-state-min: 80px;
+      --col-currency: 104px;   --col-currency-min: 91px;
+      --col-price: 96px;       --col-price-min: 81px;
+      --col-bool: 88px;        --col-bool-min: 79px;
+      --col-actions: 128px;    --col-actions-min: 112px;
     }
     @keyframes fadeInUp {
       from { opacity: 0; transform: translateY(10px); }
@@ -649,6 +653,14 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
     .sb-warn { background: rgba(210,153,34,.12); color: var(--accent-yellow); border: 1px solid rgba(210,153,34,.2); }
     .sb-err { background: rgba(248,81,73,.12); color: var(--accent-red); border: 1px solid rgba(248,81,73,.2); }
     .sb-info { background: rgba(88,166,255,.12); color: var(--accent-blue); border: 1px solid rgba(88,166,255,.2); }
+    /* OAuth 凭证：重新登录入口与登录引导（授权链接 / 设备码），#283 */
+    .reauth-btn {
+      font-size: 11px; line-height: 1; padding: 3px 6px; border-radius: 8px;
+      background: transparent; border: 1px solid rgba(255,255,255,.1); color: var(--text-tertiary);
+      cursor: pointer; white-space: nowrap; transition: all .15s ease;
+    }
+    .reauth-btn:hover { color: var(--text-primary); border-color: rgba(88,166,255,.4); }
+    .status-badge a, .status-badge button { color: inherit; text-decoration: none; background: inherit; border: 0; padding: 0; font: inherit; cursor: pointer; }
     .quota-bar-wrap { flex: 0 0 40px; width: 40px; }
     .quota-bar-bg {
       display: block; height: 4px; border-radius: 2px;
@@ -687,6 +699,8 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
     .avail-ok { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); white-space: nowrap; padding: 2px 0; }
     .avail-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent-green); }
     .zone-note { font-size: 11px; color: var(--text-tertiary); white-space: nowrap; }
+    .session-tag-muted { opacity: .6; }
+    .session-meta-note { color: var(--text-tertiary); }
     .list-note { padding: 0 14px 0 38px; font-size: 12px; }
     .subscription-card .vendor-list + .vendor-list { margin-top: 8px; }
     .subscription-card .vendor-list + .vendor-list:empty { display: none; }
@@ -773,7 +787,8 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
     /* ── Sessions Panel ── */
     .sessions-card { grid-column: 1 / -1; animation-delay: .1s; }
     .session-table-wrap { overflow-x: auto; }
-    .session-table { min-width: max-content; }
+    /* 列宽在 colgroup 内按 token 计算（理想宽度 → 按比例收缩 → 下限），表格不设 min-width:
+       只有 Σ下限 > 容器宽度时才出现横向滚动 */
     .session-table th { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .session-table { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; }
     .session-table th {
@@ -1247,17 +1262,19 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
     <div class="session-table-wrap" id="sessions-table-wrap">
       <table class="session-table">
         <colgroup>
-          <col style="width:var(--s-session)">
-          <col style="width:var(--s-title)">
-          <col style="width:var(--s-time)">
-          <col style="width:var(--s-bind)">
-          <col style="width:var(--s-client)">
-          <col style="width:var(--s-req)">
-          <col style="width:var(--s-tok)">
-          <col style="width:var(--s-models)">
-          <col style="width:var(--s-vendors)">
-          <col style="width:var(--s-latency)">
-          <col style="width:var(--s-success)">
+          <!-- 列宽：data-cap 理想宽度 / data-min 下限（与 :root token 同值），由 ConfigTab.fitColumns 按容器宽度拟合；
+               style.width 为无 JS 时的回退 -->
+          <col data-cap="110" data-min="98" style="width:var(--s-session)">
+          <col data-cap="96" data-min="61" style="width:var(--s-title)">
+          <col data-cap="110" data-min="109" style="width:var(--s-time)">
+          <col data-cap="108" data-min="104" style="width:var(--s-bind)">
+          <col data-cap="88" data-min="71" style="width:var(--s-client)">
+          <col data-cap="94" data-min="94" style="width:var(--s-req)">
+          <col data-cap="80" data-min="76" style="width:var(--s-tok)">
+          <col data-cap="104" data-min="79" style="width:var(--s-models)">
+          <col data-cap="90" data-min="87" style="width:var(--s-vendors)">
+          <col data-cap="88" data-min="87" style="width:var(--s-latency)">
+          <col data-cap="124" data-min="124" style="width:var(--s-success)">
         </colgroup>
         <thead>
           <tr>
@@ -1683,8 +1700,31 @@ function trendSummary(name, fmt, unit, dates, datasets) {
 }
 
 // ── 数据拉取 ──────────────────────────────────────────────
+// 管理 API 的 admin token：与 Config 页共用 localStorage 键（启动横幅的 Dashboard 链接以
+// `#admin=` 片段带入，片段不随请求发送）。同源 /api/ 请求统一带 X-Coding-Proxy-Admin 头：
+// 本机访问不校验该头（行为不变）；server.remote_admin=token 的远程管理面与写穿到 config.db 的
+// 运行时调整（Overview 拖拽排序 / 并行度）都靠它鉴权（#285 / #287）。
+const ADMIN_TOKEN_KEY = 'coding-proxy.admin-token';
+function adminToken() {
+  try {
+    const m = /(?:^#|&)admin=([^&]*)/.exec(window.location.hash || '');
+    if (m) {
+      const t = (function () { try { return decodeURIComponent(m[1]); } catch (e) { return ''; } })();
+      if (/^[A-Za-z0-9_-]{32,}$/.test(t)) { localStorage.setItem(ADMIN_TOKEN_KEY, t); return t; }
+    }
+    return localStorage.getItem(ADMIN_TOKEN_KEY) || '';
+  } catch (e) { return ''; }
+}
+function apiFetch(url, init) {
+  const options = Object.assign({ credentials: 'same-origin', cache: 'no-store' }, init || {});
+  const token = adminToken();
+  if (token) {
+    options.headers = Object.assign({}, options.headers || {}, { 'X-Coding-Proxy-Admin': token });
+  }
+  return fetch(url, options);
+}
 async function fetchJSON(url) {
-  const r = await fetch(url);
+  const r = await apiFetch(url);
   if (!r.ok) throw new Error(r.status);
   return r.json();
 }
@@ -1822,7 +1862,64 @@ function _tierZoneHTML(tier) {
   const inner = states
     ? states.map((s) => `<span class="status-badge ${s.cls}">${s.text}</span>`).join('')
     : '<span class="avail-ok"><i class="avail-dot" aria-hidden="true"></i>正常</span>';
-  return `<span class="tier-avail" title="${escapeHtml(tierAvailabilityTitle(tier))}">${inner}</span>`;
+  return `<span class="tier-avail" title="${escapeHtml(tierAvailabilityTitle(tier))}">${inner}${reauthBadgeHTML(tier.name)}</span>`;
+}
+
+// ── OAuth 凭证重新登录（#283）────────────────────────────────
+// tier 名 → OAuth provider 名（copilot 走 GitHub device flow，antigravity 走 Google）
+const REAUTH_PROVIDER = { copilot: 'github', antigravity: 'google' };
+let _reauth = { providers: {} };        // 最近一次 /api/reauth/status 载荷
+let _reauthPoll = null;                 // 进行中的状态轮询定时器
+function reauthBadgeHTML(tierName) {
+  const provider = REAUTH_PROVIDER[tierName];
+  if (!provider) return '';
+  const info = (_reauth.providers || {})[provider];
+  if (!info) return '';  // 协调器里没有该 provider（degraded / 未启用）：不出入口
+  const state = String(info.state || 'idle');
+  const prompt = info.prompt || {};
+  if (state === 'pending') {
+    const href = prompt.auth_url || prompt.verification_url || '';
+    const label = '等待授权';
+    const code = prompt.user_code ? '，代码 ' + prompt.user_code : '';
+    const title = (prompt.auth_url ? '在浏览器打开授权链接' : '在浏览器打开验证页并输入代码') + code;
+    const body = href ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(title)}">${label}${escapeHtml(code)}</a>` : label;
+    return `<span class="status-badge sb-warn" title="${escapeHtml(title)}">${body}</span>`;
+  }
+  if (state === 'failed') {
+    return `<button type="button" class="status-badge sb-err" data-reauth="${escapeHtml(provider)}" title="${escapeHtml('登录失败：' + (info.error || '') + '；点击重试')}">登录失败 · 重试</button>`;
+  }
+  const recent = Number(info.completed_ago_seconds);
+  const done = state === 'completed' && Number.isFinite(recent) && recent < 300;
+  const title = done ? '凭证已刷新（' + recent + ' 秒前）' : '重新登录 ' + provider + ' 凭证（浏览器授权）';
+  return `<button type="button" class="reauth-btn" data-reauth="${escapeHtml(provider)}" title="${escapeHtml(title)}">${done ? '✓ 已登录' : '🔑 登录'}</button>`;
+}
+function updateReauthStatus(status) {
+  _reauth = status && status.providers ? status : { providers: {} };
+}
+async function fetchReauthStatus() {
+  return fetchJSON('/api/reauth/status').catch(function () { return { providers: {} }; });
+}
+// 触发后短轮询直到离开 pending（登录超时 2 分钟 / device flow 5 分钟，上限 6 分钟）
+function triggerReauth(provider, btn) {
+  if (btn) { btn.disabled = true; }
+  apiFetch('/api/reauth/' + encodeURIComponent(provider), { method: 'POST' }).then(function (res) {
+    if (!res.ok) throw new Error(String(res.status));
+    return fetchReauthStatus();
+  }).then(function (status) {
+    updateReauthStatus(status);
+    _renderStatusRows();
+    if (_reauthPoll) clearInterval(_reauthPoll);
+    const startedAt = Date.now();
+    _reauthPoll = setInterval(function () {
+      const pending = Object.values(_reauth.providers || {}).some(function (p) { return p && p.state === 'pending'; });
+      const expired = Date.now() - startedAt > 360000;
+      if (!pending || expired) { clearInterval(_reauthPoll); _reauthPoll = null; }
+      fetchReauthStatus().then(function (s) { updateReauthStatus(s); _renderStatusRows(); }).catch(function () {});
+    }, 2000);
+  }).catch(function (e) {
+    console.error('reauth trigger failed:', e);
+    if (btn) { btn.disabled = false; btn.textContent = '✗ 失败'; }
+  });
 }
 
 let _tierStatus = { tiers: [] };   // 最近一次 /api/status 载荷
@@ -2251,18 +2348,27 @@ async function fetchTierStatus() {
   return status;
 }
 
+// 运行时调整写穿到 config.db 的响应带 persisted；未持久化（legacy / 存储不可用）时提示而不打断
+function warnIfNotPersisted(res, what) {
+  if (typeof res.json !== 'function') return;
+  res.json().then(function (d) {
+    if (d && d.persisted === false) console.warn(what + ' 已在运行时生效但未写入 config.db（重启后会丢失）：', d.persist_error || 'unknown');
+  }).catch(function () {});
+}
 function persistTierOrder(names) {
   if (_tierDrag.inFlight) return;          // 防并发：上一次未决则忽略
   if (!Array.isArray(names) || names.length < 2) return;
   _tierDrag.inFlight = true;
-  fetch('/api/tier-order', {
+  apiFetch('/api/tier-order', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ vendors: names })
   }).then(function(res) {
     _tierDrag.inFlight = false;            // 先清守卫，允许随后的 refreshOverview 重渲染
     if (res.ok) {
-      // 服务端已更新顺序；刷新以同步请求趋势图等的排序。拖拽进行中也照常刷新，
+      // 服务端已更新顺序并写穿到 config.db（#285）；写穿被跳过时只在控制台提示，顺序仍已在运行时生效
+      warnIfNotPersisted(res, '优先级顺序');
+      // 刷新以同步请求趋势图等的排序。拖拽进行中也照常刷新，
       // 状态行的重绘由 _renderStatusRows 的守卫延后到拖拽结束
       _tierConfirmedOrder = names;
       _tierOrderGen++;
@@ -2295,7 +2401,7 @@ function resetVendorStatus(btn) {
   btn.disabled = true;
   btn.textContent = '复位中…';
   // 无 body → 服务端跳过重排序，仅对全部 tier 复位弹性设施状态
-  fetch('/api/reset', { method: 'POST' }).then(function(res) {
+  apiFetch('/api/reset', { method: 'POST' }).then(function(res) {
     if (!res.ok) throw new Error(res.status);
     btn.textContent = '✓ 已复位';
     // 复位已生效，状态刷新失败不应误报失败、诱导重复点击 → 单独吞掉
@@ -2482,6 +2588,13 @@ document.addEventListener('click', function (e) {
   e.preventDefault();
   startLimitEdit(btn);
 });
+// 行节点随列表 innerHTML 重绘，事件用委托（与并行度编辑按钮同范式），不写内联 onclick
+document.addEventListener('click', function (e) {
+  const btn = e.target.closest('[data-reauth]');
+  if (!btn) return;
+  e.preventDefault();
+  triggerReauth(btn.getAttribute('data-reauth'), btn);
+});
 
 // 播报节点 #mc-live 写在模板里：动态插入的 live region，首条内容可能被读屏漏掉
 function _mcAnnounce(text) {
@@ -2542,7 +2655,7 @@ function startLimitEdit(btn) {
     const timeout = new Promise(function (_, reject) {
       timeoutId = setTimeout(function () { reject(new Error('timeout')); if (controller) controller.abort(); }, 8000);
     });
-    const request = fetch('/api/concurrency', {
+    const request = apiFetch('/api/concurrency', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ tier: tier, model: model, limit: value }),
@@ -2550,6 +2663,7 @@ function startLimitEdit(btn) {
     });
     Promise.race([request, timeout]).then(function (res) {
       if (!res.ok) throw new Error(String(res.status));
+      warnIfNotPersisted(res, tier + '/' + model + ' 的并行度');
       btn.querySelector('.mc-limit-val').textContent = value;
       btn.setAttribute('data-limit', value);
       // 就地重算这一行（条形、可访问名称立刻自洽），再拉一次状态对齐服务端
@@ -3044,6 +3158,30 @@ function parseSessionKey(raw) {
   try { var o = JSON.parse(raw); return { device_id: o.device_id||'', account_uuid: o.account_uuid||'', session_id: o.session_id||'' }; }
   catch(e) { return { device_id:'', account_uuid:'', session_id: raw || '' }; }
 }
+// 会话 key 第二行：cc 会话是 device / account；透传通道（antigravity / api）的 key 是裸 uuid，
+// 没有 device / account 可解析，按客户端类别给有意义的信息，不再渲染空的「dev: · acct:」（#327）
+function sessionMetaLine(s, parsed) {
+  if (parsed.device_id || parsed.account_uuid) {
+    return {
+      html: 'dev:' + escapeHtml(shortId(parsed.device_id, 8)) + ' · acct:' + escapeHtml(shortId(parsed.account_uuid, 8)),
+      title: 'device: ' + parsed.device_id + ' | account: ' + parsed.account_uuid,
+    };
+  }
+  var cats = (s.client_categories || '').split(',').map(function (c) { return c.trim(); }).filter(Boolean);
+  if (!cats.length || (cats.length === 1 && cats[0] === 'cc')) return null;
+  var label = cats.map(categoryLabel).join(' + ');
+  var passthrough = !cats.some(function (c) { return c === 'cc' || c === 'pi'; });
+  // 第二行只放客户端类别（列宽 ~150px，放不下更多）；透传语义由 Model Bind 列的占位表达
+  return {
+    html: '<span class="session-meta-note">' + escapeHtml(label) + '</span>',
+    title: passthrough ? label + ' 会话：透传通道不经路由链，Model Bind 不适用' : label + ' 会话',
+  };
+}
+// Model Bind 只对走路由链的客户端（cc / pi）生效；透传会话渲染占位而不是永不生效的下拉（#327）
+function modelBindBindable(s) {
+  var cats = (s.client_categories || '').split(',').map(function (c) { return c.trim(); }).filter(Boolean);
+  return !cats.length || cats.some(function (c) { return c === 'cc' || c === 'pi'; });
+}
 function shortId(s, n) { return s ? (s.length <= n ? s : s.slice(0, n) + '…') : ''; }
 function successBarHtml(pct) {
   if (pct == null) return '–';
@@ -3138,7 +3276,11 @@ function renderSessionPage() {
     tbody.innerHTML = page.map(function(s) {
       var parsed = parseSessionKey(s.session_key);
       var binding = sessionBindMap[s.session_key];
-      var selectHtml = buildModelSelect(s.session_key, binding, sessionBindableModels);
+      var selectHtml = modelBindBindable(s)
+        ? buildModelSelect(s.session_key, binding, sessionBindableModels)
+        : '<span class="session-tag session-tag-muted" title="透传会话不经路由链，Model Bind 不适用">透传</span>';
+      var metaLine = sessionMetaLine(s, parsed);
+      var hasIdentity = parsed.device_id || parsed.account_uuid;
       var modelsFull = (s.models || '').split(',').map(function(c){return c.trim();});
       var vendorsFull = (s.vendors || '').split(',').map(function(v){return sessionVendorLabel(v.trim(), s.client_categories);});
       var sr = s.success_rate != null ? Math.round(s.success_rate) : null;
@@ -3150,9 +3292,7 @@ function renderSessionPage() {
             '<span class="session-id-text">' + escapeHtml(parsed.session_id || s.session_key) + '</span>' +
             '<button class="copy-btn" onclick="copyFromParent(this)" title="Copy Session ID">⧉</button>' +
           '</div>' +
-          '<div class="session-meta" title="device: ' + escapeHtml(parsed.device_id) + ' | account: ' + escapeHtml(parsed.account_uuid) + '">' +
-            'dev:' + escapeHtml(shortId(parsed.device_id, 8)) + ' · acct:' + escapeHtml(shortId(parsed.account_uuid, 8)) +
-          '</div>' +
+          (metaLine ? '<div class="session-meta" title="' + escapeHtml(metaLine.title) + '">' + metaLine.html + '</div>' : '') +
         '</td>' +
         '<td class="session-title" title="' + escapeHtml(sessionTitle) + '">' + (sessionTitle ? escapeHtml(sessionTitle) : '–') + '</td>' +
         '<td>' + relativeTime(s.last_active_ts) + '</td>' +
@@ -3171,8 +3311,10 @@ function renderSessionPage() {
           '</div>' +
           '<div class="detail-identity-row">' +
             '<div class="detail-item"><div class="detail-label">Session ID</div><div class="detail-value" title="' + escapeHtml(s.session_key) + '">' + escapeHtml(parsed.session_id || s.session_key) + '</div></div>' +
-            '<div class="detail-item"><div class="detail-label">Device</div><div class="detail-value" title="' + escapeHtml(parsed.device_id || '') + '">' + (parsed.device_id ? escapeHtml(parsed.device_id) : '–') + '</div></div>' +
-            '<div class="detail-item"><div class="detail-label">Account</div><div class="detail-value" title="' + escapeHtml(parsed.account_uuid || '') + '">' + (parsed.account_uuid ? escapeHtml(parsed.account_uuid) : '–') + '</div></div>' +
+            (hasIdentity ?
+              '<div class="detail-item"><div class="detail-label">Device</div><div class="detail-value" title="' + escapeHtml(parsed.device_id || '') + '">' + (parsed.device_id ? escapeHtml(parsed.device_id) : '–') + '</div></div>' +
+              '<div class="detail-item"><div class="detail-label">Account</div><div class="detail-value" title="' + escapeHtml(parsed.account_uuid || '') + '">' + (parsed.account_uuid ? escapeHtml(parsed.account_uuid) : '–') + '</div></div>'
+            : '') +
           '</div>' +
           '<div class="detail-metrics-grid">' +
             '<div class="detail-item"><div class="detail-label">Last Active</div><div class="detail-value">' + relativeTime(s.last_active_ts) + '</div></div>' +
@@ -3243,13 +3385,13 @@ async function handleBindChange(sel) {
   try {
     var resp;
     if (model) {
-      resp = await fetch('/api/session-vendor', {
+      resp = await apiFetch('/api/session-vendor', {
         method: 'PUT',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({session_key: sessionKey, model: model}),
       });
     } else {
-      resp = await fetch('/api/session-vendor/' + encodeURIComponent(sessionKey), {method: 'DELETE'});
+      resp = await apiFetch('/api/session-vendor/' + encodeURIComponent(sessionKey), {method: 'DELETE'});
     }
     if (!resp.ok) {
       sel.value = previousValue;
@@ -3277,12 +3419,13 @@ sessionsTbody.addEventListener('change', function(e) {
 
 async function refreshOverview() {
   const days = currentDays > 0 ? currentDays : 7;
-  const [summary, timeline, status, subs] = await Promise.all([
+  const [summary, timeline, status, subs, reauth] = await Promise.all([
     fetchJSON('/api/dashboard/summary?days=' + days),
     fetchJSON('/api/dashboard/timeline?days=' + days),
     fetchTierStatus(),
     // 订阅状态面板失败不拖垮整体刷新（服务端已隔离单家错误，这里兜底网络层）
     fetchJSON('/api/dashboard/subscriptions').catch(function () { return { vendors: [] }; }),
+    fetchReauthStatus(),
   ]);
 
   // 这批数据实际取数的天数：区间标签与图表摘要读它，不读页面当前选中的区间
@@ -3294,6 +3437,7 @@ async function refreshOverview() {
 
   updateKPI(summary, days);
   // 行数据与随后的订阅数据到齐后只重绘一次：连续替换行节点会让键盘焦点环闪烁
+  updateReauthStatus(reauth);
   updateVendorStatus(status, true);
   updateModelCalling(status);
   updateSubscriptions(subs);
@@ -3399,6 +3543,12 @@ function switchTab(name) {
   currentTab = initial;
   applyTabState(initial);
   syncTabUrl(initial);
+  // Sessions 表列宽按容器宽度拟合（算法与 Config 表同一份：ConfigTab.fitColumns），跟随容器变化
+  const sessionsWrap = document.getElementById('sessions-table-wrap');
+  if (sessionsWrap && window.ConfigTab && window.ConfigTab.fitColumns) {
+    window.ConfigTab.fitColumns(sessionsWrap);
+    if (window.ResizeObserver) new ResizeObserver(function () { window.ConfigTab.fitColumns(sessionsWrap); }).observe(sessionsWrap);
+  }
   // Load version immediately regardless of active tab
   fetchJSON('/api/dashboard/summary?days=7').then(function(s) {
     if (s && s.version) document.getElementById('version-badge').textContent = 'v' + s.version;

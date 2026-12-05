@@ -11,7 +11,12 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from coding.proxy.cli import _dashboard_host, _dashboard_host_rejected, app
+from coding.proxy.cli import (
+    _dashboard_host,
+    _dashboard_host_rejected,
+    _dashboard_host_remote,
+    app,
+)
 from coding.proxy.config.home import config_db_path, load_or_create_admin_token
 from coding.proxy.config.importer import boot, ensure_store_ready
 from coding.proxy.config.service import ConfigService
@@ -86,9 +91,13 @@ async def test_dashboard_host_rejected_matches_security_middleware(
     """打印的链接会被 403 时才提示；判定与 SecurityMiddleware 的实际结果一致."""
     shown = _dashboard_host(bind)
     assert _dashboard_host_rejected(shown, allowed) is rejected
+    assert _dashboard_host_remote(shown) is (shown == "proxy.lan")
     ensure_store_ready()
     if allowed:
         ConfigService().set_path("server.allowed_hosts", allowed)
+        ConfigService().set_path(
+            "server.remote_admin", "token"
+        )  # 主机名放行后仍需远程策略
     # ASGITransport 的 scope["server"] 取 URL 主机，等价于 uvicorn 绑定该地址时的本机地址
     transport = httpx.ASGITransport(app=create_degraded_app(boot(None)))
     async with httpx.AsyncClient(
@@ -156,3 +165,19 @@ def test_python_m_dash_m_start_still_works(tmp_path):
     # CI 下 GITHUB_ACTIONS 会让 typer 输出彩色彩帮助信息，先剥离 ANSI 转义再断言
     plain = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", proc.stdout)
     assert "--port" in plain
+
+
+def test_start_warns_remote_admin_policy_for_non_loopback_host():
+    """非 loopback 主机名 / LAN IP：即便在 allowed_hosts 中，也提示远程管理面默认禁用（#287）."""
+    ensure_store_ready()
+    ConfigService().set_path("server.allowed_hosts", ["proxy.lan"])
+    result = _start("-h", "proxy.lan", uvicorn_run=lambda *a, **kw: None)
+    assert result.exit_code == 0, result.output
+    flat = result.output.replace("\n", "")
+    assert "server.remote_admin=deny" in flat
+    assert "coding-proxy config set server.remote_admin token" in flat
+    assert "不在 server.allowed_hosts" not in flat
+    # loopback / 绑定 IP 不提示远程策略
+    for args in ((), ("-h", "0.0.0.0"), ("-h", "192.168.1.5")):
+        result = _start(*args, uvicorn_run=lambda *a, **kw: None)
+        assert "remote_admin" not in result.output, args

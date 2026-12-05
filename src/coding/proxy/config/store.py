@@ -3,7 +3,10 @@
 - ``config_section``：行存在 = 该 section 被覆盖；删除行 = 恢复默认；``data`` 为 JSON
   （可为字面 ``null``，例如 ``tiers: null``）。
 - ``secret``：密钥按路径独立存放（stored 密文 / env 变量名 / empty）。
-- ``meta``：import_marker、key_check、key_id、secrets_revision、``rev:<section>``。
+- ``config_history``（schema v2，#286）：每次成功写入追加一行变更历史——变更的
+  section / 密钥路径、写入方、写入后的 **非密钥** section 覆盖快照（JSON）。快照只含
+  ``config_section`` 的覆盖值，不含任何密文；条数上限 :data:`MAX_HISTORY`，超出在同
+  一事务内裁剪最旧的行。回滚 = 把快照里的可编辑 section 作为一次新的写入提交。
 
 per-section revision 单调递增；删除行后 revision 由 ``meta['rev:<section>']`` 延续，
 因此 reset 同样会推进 revision。只读访问不会创建文件。
@@ -21,7 +24,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+MAX_HISTORY = 50
 SECRET_KINDS = ("stored", "env", "empty")
 
 _SCHEMA = """
@@ -42,6 +46,14 @@ CREATE TABLE IF NOT EXISTS secret (
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS config_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    sections TEXT NOT NULL,
+    secret_paths TEXT NOT NULL,
+    snapshot TEXT NOT NULL
 );
 """
 
@@ -256,6 +268,38 @@ class StoreTxn:
         )
         self.snapshot.meta[key] = value
 
+    def record_history(
+        self,
+        *,
+        actor: str,
+        sections: list[str],
+        secret_paths: list[str],
+    ) -> int:
+        """追加一条变更历史（快照 = 写入后的全部非密钥 section 覆盖），返回行 id.
+
+        与业务写入同一事务：写入失败则历史也不落。超过 :data:`MAX_HISTORY` 时裁掉最旧的行。
+        """
+        snapshot = json.dumps(
+            self.snapshot.sections, ensure_ascii=False, sort_keys=True
+        )
+        cursor = self._conn.execute(
+            "INSERT INTO config_history(at, actor, sections, secret_paths, snapshot) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                _now(),
+                actor,
+                json.dumps(sorted(sections), ensure_ascii=False),
+                json.dumps(sorted(secret_paths), ensure_ascii=False),
+                snapshot,
+            ),
+        )
+        self._conn.execute(
+            "DELETE FROM config_history WHERE id < "
+            "(SELECT id FROM config_history ORDER BY id DESC LIMIT 1 OFFSET ?)",
+            (MAX_HISTORY - 1,),
+        )
+        return int(cursor.lastrowid or 0)
+
 
 class ConfigStore:
     """``config.db`` 访问层."""
@@ -344,6 +388,42 @@ class ConfigStore:
         finally:
             conn.close()
 
+    def history(self, limit: int = MAX_HISTORY) -> list[dict[str, Any]]:
+        """变更历史（新 → 旧）；文件不存在或 schema 旧于 v2 时返回空列表."""
+        if not self.exists():
+            return []
+        rows: list[dict[str, Any]] = []
+        with _sqlite_errors(self.path):
+            try:
+                conn = self._connect_existing("ro")
+            except sqlite3.OperationalError as exc:
+                if _primary_code(exc) != sqlite3.SQLITE_READONLY:
+                    raise
+                conn = self._connect_existing("rw")
+            try:
+                version = conn.execute("PRAGMA user_version").fetchone()[0]
+                if version < 2:
+                    return []
+                cursor = conn.execute(
+                    "SELECT id, at, actor, sections, secret_paths, snapshot "
+                    "FROM config_history ORDER BY id DESC LIMIT ?",
+                    (max(1, min(limit, MAX_HISTORY)),),
+                )
+                for row in cursor:
+                    rows.append(
+                        {
+                            "id": row[0],
+                            "at": row[1],
+                            "actor": row[2],
+                            "sections": json.loads(row[3]),
+                            "secret_paths": json.loads(row[4]),
+                            "snapshot": json.loads(row[5]),
+                        }
+                    )
+            finally:
+                conn.close()
+        return rows
+
     @contextmanager
     def transaction(self, expected: dict[str, int] | None = None) -> Iterator[StoreTxn]:
         """``BEGIN IMMEDIATE`` 写事务；``expected`` 与当前 revision 不符时抛冲突."""
@@ -371,6 +451,7 @@ class ConfigStore:
 
 __all__ = [
     "SCHEMA_VERSION",
+    "MAX_HISTORY",
     "ConfigStore",
     "StoreTxn",
     "StoreSnapshot",

@@ -16,6 +16,7 @@
 | -------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------- |
 | **router**           | [`routing/router.py`](../../src/coding/proxy/routing/router.py)                     | `RequestRouter` — 路由门面（Facade）           |
 | **executor**         | [`routing/executor.py`](../../src/coding/proxy/routing/executor.py)                 | `_RouteExecutor` — tier 迭代门控引擎           |
+| **session_title**    | [`routing/session_title.py`](../../src/coding/proxy/routing/session_title.py)         | 会话标题的纯文本推导（Level 1：CC 噪声剥离 / 注入式 Prompt 家族 / 标题探测识别），cc 路由链与 Antigravity 透传通道共用，只依赖 re / html |
 | **tier**             | [`routing/tier.py`](../../src/coding/proxy/routing/tier.py)                         | `VendorTier` — 最小调度单元（Composite）       |
 | **circuit_breaker**  | [`routing/circuit_breaker.py`](../../src/coding/proxy/routing/circuit_breaker.py)   | `CircuitBreaker` — 熔断器状态机                |
 | **quota_guard**      | [`routing/quota_guard.py`](../../src/coding/proxy/routing/quota_guard.py)           | `QuotaGuard` — 配额守卫状态机                  |
