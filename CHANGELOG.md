@@ -2,6 +2,17 @@
 
 本文件基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 规范维护，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.6.16](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.16) - 2026-12-05
+
+> 本版主轴：Models 页可拖拽排序、可隐藏已下线行，URL 段名与页签文案对齐（`section=models`）；修复「已下线的 haiku-4.5 仍在 Model Bind 下拉可选」；`coding-proxy stopped` 日志不再在每次保存配置时误报。
+
+- fix(model-bind): **下线状态按模型别名匹配，日期快照后缀不再让下线失效**：此前 pricing 行与 Model Bind 目录按模型名**精确字串**互配，pricing 行记的是上游实际返回的模型名（anthropic `claude-haiku-4-5-20251001`、copilot `claude-haiku-4.5`），而目录条目用族名 `claude-haiku-4-5`，于是 Models 页对该行点「下线」后 haiku-4.5 仍留在 Sessions 的 Model Bind 下拉里；新增 `offline_key()` 归一（转小写、`.` → `-`、去掉尾部 `-YYYYMMDD`）后再聚合「任一行下线即下线」，归一仅用于下线判定，目录条目与派生条目的模型名不变；Models 页说明文案补齐匹配规则；
+- feat(dashboard): **Models 页定价行可拖拽排序**：`listBlock` 的 Order 列新增拖拽手柄（HTML5 DnD，事件委托在 Config 根节点、只从手柄发起、限定同表内落下，落点行上/下沿高亮），与 ↑/↓ 等价、只读态不出手柄；pricing 改为有序列表，行序即保存的表内顺序；保存栏对「仅行序变化」计 1 处修改，确认框给一条「顺序：a → b ⇒ b → a」（此前按行键配对的 diff 看不到行序变化）；
+- feat(dashboard): **Models 页「隐藏已下线」开关**：按 `online=false` 过滤视图（隐藏中带数量「显示已下线（N）」，`aria-pressed`），仅影响本页视图、按浏览器记忆（localStorage），不改保存内容与 Model Bind；
+- fix(dashboard): **过滤视图原位回填覆盖行**：`listBlock` 过滤视图（Model Mapping 按 vendor 拆页、Models 隐藏已下线）写回时假设非视图行都在末尾，被过滤的行夹在中间时会覆盖 / 复制相邻行（Model Mapping 中交错的不同 vendor 规则同样受影响）；改为按全量下标逐位回填；
+- refactor(dashboard): **Config 页 URL 段名与页签文案对齐**：配置键 `pricing` 的页签叫 Models，深链接改写 `?tab=config&section=models`（写回 URL 用 `models`，读取仍接受旧写法 `pricing`）；
+- fix(logging): **`coding-proxy stopped` 只在进程真正停止时打印**：该行此前在每个 generation app 的 lifespan 末尾打印，Dashboard 每保存一次配置就热切换一代、就打一条，看起来像进程频繁挂掉；现降为 DEBUG，进程级 `coding-proxy started` / `stopped` 改由 `GenerationManager` 的 ASGI lifespan 首尾各打一次；
+
 ## [v0.6.15](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.15) - 2026-12-04
 
 > 本版主轴：Config 页页签层级规范化——各一级/二级页签下的子模块统一以二级/三级子页签导航（Vendors › Zhipu › General / Model Mapping / Circuit Breaker…，Sessions › Policies / Bindable Models…，System › Server / Logging…），vendor 名首字母大写；PI 跳过凭证依赖层的日志去重；Sessions 表格彻底消除横向滚动。
