@@ -171,6 +171,14 @@ _INJECTED_PROMPT_FAMILIES: tuple[
         True,
     ),
 )
+AUXILIARY_TITLE_TAGS: tuple[str, ...] = tuple(
+    tag for _, tag, _, _, _ in _INJECTED_PROMPT_FAMILIES
+)
+
+
+def is_auxiliary_title(title: str) -> bool:
+    """标题是否为 harness 注入式辅助调用（会话命名、分支命名、记忆压缩等）的产物."""
+    return any(title.startswith(f"{tag} ") for tag in AUXILIARY_TITLE_TAGS)
 
 
 # task-notification 载荷凝缩：注入载荷常为 harness 的任务通知 XML 块，
