@@ -121,56 +121,7 @@ open http://127.0.0.1:3392/dashboard
 
 当请求到达时，`RequestRouter` 会顺着 N-tier 树形层级，结合熔断与计算配额，决定发往哪一具体通道：
 
-```mermaid
-graph RL
-    %% 样式定义 (支持明暗双色模式的高对比色彩)
-    classDef client fill:#1E3A8A,stroke:#60A5FA,stroke-width:2px,color:#EFF6FF,rx:8,ry:8
-    classDef router fill:#4C1D95,stroke:#A78BFA,stroke-width:2px,color:#F5F3FF,rx:8,ry:8
-    classDef gateway fill:#7C2D12,stroke:#FB923C,stroke-width:2px,color:#FFF7ED
-    classDef api fill:#14532D,stroke:#4ADE80,stroke-width:2px,color:#F0FDF4
-    classDef fallback fill:#27272A,stroke:#A1A1AA,stroke-width:2px,color:#F4F4F5
-
-    Client["💻<br/>Client (Claude Code)"]:::client
-
-    subgraph CodingProxy["coding-proxy"]
-        direction RL
-
-        Router["RequestRouter<br/><code>routing/router.py</code>"]:::router
-
-        Router -->NTier
-
-        subgraph NTier["N-tier"]
-            direction TB
-
-            subgraph Tier0 ["Tier 0: Zhipu"]
-                direction RL
-                G0{"CB / Quota"}:::gateway -- "✅ Pass" --> API0(("GLM API")):::api
-            end
-
-            subgraph Tier1 ["Tier 1: Anthropic"]
-                direction RL
-                G1{"CB / Quota"}:::gateway -- "✅ Pass" --> API1(("Anthropic API")):::api
-            end
-
-            subgraph Tier2 ["Tier 2: GitHub Copilot"]
-                direction RL
-                G2{"CB / Quota"}:::gateway -- "✅ Pass" --> API2(("Copilot API")):::api
-            end
-
-            subgraph Tier3 ["Tier 3: Google Antigravity"]
-                direction RL
-                API3(("Gemini API")):::fallback
-            end
-
-            Tier0 -. "❌ Blocked / API Error" .-> Tier1
-            Tier1 -. "❌ Blocked / API Error" .-> Tier2
-            Tier2 -. "🆘 Safety Net Downgrade" .-> Tier3
-        end
-
-    end
-
-    Client -->|"POST /v1/messages"| CodingProxy
-```
+![N-tier 链式路由：一次 /v1/messages 请求怎么选 vendor](../diagrams/routing-n-tier/routing-n-tier.svg)
 
 *详细架构设计与机制，请深入阅读 [framework.md](../framework.md)*
 
