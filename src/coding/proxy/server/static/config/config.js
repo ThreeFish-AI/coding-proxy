@@ -460,11 +460,12 @@
   function token() { return S.token || storageGet(); }
   function forgetToken() { S.token = null; storageSet(null); }
 
-  function request(method, body) {
+  function request(method, body) { return apiRequest(method, '/api/config', body); }
+  function apiRequest(method, path, body) {
     var headers = { 'X-Coding-Proxy-Admin': token() || '' };
     var init = { method: method, headers: headers, cache: 'no-store', credentials: 'same-origin' };
     if (body !== undefined) { headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
-    return fetch('/api/config', init).then(function (res) {
+    return fetch(path, init).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) { return { status: res.status, data: data || {} }; });
     });
   }
@@ -505,6 +506,7 @@
     } else {
       S.view = view;
       S.undo = null;
+      S.history = null; // 整体重载后历史页重新拉取（保存 / 回滚都会产生新条目）
       S.base = {};
       S.work = {};
       S.ops = {};
@@ -1802,9 +1804,9 @@
     });
     var groupsErr = function (g) { return (groupPaths[g] || []).some(errorAt); };
     // 二级页签：Server › Logging › Database › Auth › Migration
-    var tabs = sectionTabs(groups.concat('Migration').map(function (g) {
+    var tabs = sectionTabs(groups.concat(['Migration', 'History']).map(function (g) {
       var err = g === 'Migration' ? (v.errors || []).length > 0 : groupsErr(g);
-      return { id: g.toLowerCase(), label: g, err: err, title: g === 'Migration' ? '配置来源模式、生效方式、覆盖项与启动提示' : null };
+      return { id: g.toLowerCase(), label: g, err: err, title: g === 'Migration' ? '配置来源模式、生效方式、覆盖项与启动提示' : (g === 'History' ? '配置变更历史与一键回滚' : null) };
     }), 'System sections');
     if (tabs.el) body.appendChild(tabs.el);
     var migration = null;
@@ -1822,9 +1824,83 @@
       info('Errors', '启动或加载时的配置错误', list((v.errors || []).map(function (e) { return (locToPath(e.loc) || '<root>') + '：' + e.msg; }), '无')),
     ]);
     var current = tabs.active.charAt(0).toUpperCase() + tabs.active.slice(1);
+    if (current === 'History') { RENDER.history(body); return; }
     body.appendChild(current === 'Migration' ? migration : group(null, byGroup[current] || []));
   };
 
+  // ── 变更历史与一键回滚（System › History，#286）─────────────────
+  // 每次成功写入（Dashboard 保存 / CLI / Overview 运行时调整写穿）记一条，只保留最近 50 条；
+  // 快照只含非密钥 section，回滚不动密钥与 bootstrap 字段。「回到此版」= 该条目之后的配置，
+  // 「撤销」= 该条目之前的配置（更旧一条的快照；没有则恢复默认）。
+  RENDER.history = function (body) {
+    body.appendChild(sectionHead('History', null, [
+      btn('刷新', function () { S.history = null; rerender(); }, 'cfg-btn-sm', { 'aria-label': '刷新变更历史' }),
+    ]));
+    body.appendChild(h('p', { class: 'cfg-note', text: '每次保存（Dashboard / CLI / 运行时调整）记一条，保留最近 50 条。回滚只还原可编辑 section 的配置值，不改动密钥与需重启的 bootstrap 字段；回滚本身也会记一条。' }));
+    if (!S.history) {
+      body.appendChild(h('p', { class: 'cfg-note', text: '加载中…' }));
+      apiRequest('GET', '/api/config/history?limit=50').then(function (r) {
+        if (r.status !== 200) { S.history = []; S.notice = { kind: 'err', text: '加载变更历史失败（HTTP ' + r.status + '）' }; }
+        else S.history = r.data.history || [];
+        rerender();
+      }, function () { S.history = []; S.notice = { kind: 'err', text: '加载变更历史失败：网络错误' }; rerender(); });
+      return;
+    }
+    if (!S.history.length) {
+      body.appendChild(h('p', { class: 'cfg-note', text: '暂无变更记录。' }));
+      return;
+    }
+    var rows = S.history.map(function (e, i) {
+      var what = e.sections.map(sectionLabel).concat(e.secret_paths.map(function (p) { return '密钥 ' + p; }));
+      var actions = [];
+      if (!S.readonly) {
+        if (i > 0 && e.diff.length) actions.push(btn('回到此版', function () { rollbackTo(e, 'after'); }, 'cfg-btn-sm', { 'aria-label': '回到 #' + e.id + ' 之后的配置' }));
+        actions.push(btn('撤销', function () { rollbackTo(e, 'before'); }, 'cfg-btn-sm', { 'aria-label': '撤销 #' + e.id + ' 这次的变更' }));
+      }
+      return h('tr', { 'data-path': 'history.' + e.id }, [
+        h('td', { class: 'cfg-trunc', text: '#' + e.id }),
+        h('td', { class: 'cfg-trunc', text: fmtHistoryTime(e.at) }),
+        h('td', { class: 'cfg-trunc', title: e.actor, text: e.actor }),
+        h('td', { class: 'cfg-trunc', title: what.join('、'), text: what.join('、') || '（无 section 变化）' }),
+        h('td', { class: 'cfg-trunc', text: e.diff.length ? ('与当前不同：' + e.diff.map(sectionLabel).join('、')) : '与当前一致' }),
+        h('td', { class: 'cfg-cell-actions' }, actions),
+      ]);
+    });
+    body.appendChild(table([
+      { label: '#', w: '--col-order' }, { label: 'Time', w: '--col-state' }, { label: 'By', w: '--col-vendor' },
+      { label: 'Changed', w: '--col-pattern' }, { label: 'vs Current', w: '--col-pattern' },
+    ], rows, 'history'));
+  };
+  function fmtHistoryTime(iso) {
+    try { var d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString(); } catch (e) { return iso; }
+  }
+  function rollbackTo(entry, mode) {
+    var verb = mode === 'before' ? '撤销 #' + entry.id + ' 这次的变更' : '回到 #' + entry.id + ' 之后的配置';
+    apiRequest('GET', '/api/config/history/' + entry.id + '?mode=' + mode).then(function (r) {
+      var changes = (r.status === 200 && r.data.changes) || [];
+      var editable = changes.filter(function (c) { return c.editable; });
+      askConfirm({
+        title: verb,
+        danger: true,
+        confirmText: '回滚',
+        body: editable.length ? '将写回 ' + editable.length + ' 个 section：' + editable.map(function (c) { return sectionLabel(c.section); }).join('、') + '。' : '目标 section 与当前一致，无需回滚。',
+        diff: [{ title: '将写回的 section（当前 → 目标；— 为默认值）', rows: editable.map(function (c) { return { label: sectionLabel(c.section), before: fmtVal(c.current), after: fmtVal(c.target) }; }) }],
+      }, function () {
+        S.saving = true; updateDirty();
+        apiRequest('POST', '/api/config/history/' + entry.id + '/rollback?mode=' + mode).then(function (res) {
+          S.saving = false;
+          if (res.status !== 200) {
+            S.notice = { kind: 'err', text: '回滚失败（HTTP ' + res.status + '）' + (errText(res.data) ? '：' + errText(res.data) : '') };
+            rerender(); return;
+          }
+          var d = res.data;
+          S.notice = { kind: 'ok', text: verb + ' 已完成', lines: (d.reset_runtime || []).concat([d.applied ? '已在线生效' : ('尚未生效：' + (d.apply_error || '需重启'))]) };
+          S.history = null;
+          load();
+        }, function () { S.saving = false; S.notice = { kind: 'err', text: '回滚请求失败：网络错误' }; rerender(); });
+      });
+    });
+  }
   // ── Dirty / 错误 / 保存 ───────────────────────────────────
   function isDirty() { return !!S.view && (dirtySections(S.base, S.work).length > 0 || activeOps(S.ops).length > 0); }
   function changed() { if (S.notice && S.notice.kind === 'ok') S.notice = null; updateDirty(); }

@@ -226,15 +226,21 @@ coding-proxy auth reauth PROVIDER [OPTIONS]
 | ---------- | ---- | ------------------------------------------ |
 | `PROVIDER` | —    | provider 名称（必填）：`github` / `google` |
 | `--port`   | `-p` | 代理服务端口（默认 3392）                  |
+| `--wait`   | —    | 等待登录完成的最长秒数（默认 130；`0` 只触发不等待） |
+
+触发后命令每秒轮询 [`GET /api/reauth/status`](./api-reference.md#9-get-apireauthstatus)，把服务端回传的授权链接（Google）或验证页 + 设备码（GitHub）打印到终端，并在登录成功 / 失败时给出结果——代理所在主机没有浏览器（容器 / 远程主机）时，这里打印的就是用户要做的事。
 
 **示例**：
 
 ```bash
-# 触发 GitHub 重认证
+# 触发 GitHub 重认证并等待结果
 coding-proxy auth reauth github
+#   🔗 请在浏览器中打开: https://github.com/login/device
+#   📋 并输入代码: ABCD-1234
+#   github 重认证成功
 
-# 指定端口
-coding-proxy auth reauth google -p 9090
+# 指定端口、只触发不等待
+coding-proxy auth reauth google -p 9097 --wait 0
 ```
 
 > 此命令通过 [`POST /api/reauth/{provider}`](./api-reference.md#10-post-apireauthprovider) 向运行中的代理发送重认证请求，无需重启服务。

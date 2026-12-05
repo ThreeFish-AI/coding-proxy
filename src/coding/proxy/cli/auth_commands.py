@@ -17,6 +17,7 @@ from ..config.secrets import MasterKeyError
 from ..config.store import ConfigStoreError
 
 if TYPE_CHECKING:
+    from ..config.routing import VendorConfig
     from ..config.schema import ProxyConfig
 
 app = typer.Typer(
@@ -150,20 +151,63 @@ def auth_status() -> None:
 def auth_reauth(
     provider: str = typer.Argument(..., help="provider 名称 (github/google)"),
     port: int = typer.Option(3392, "--port", "-p", help="代理服务端口"),
+    wait: int = typer.Option(
+        130, "--wait", help="等待登录完成的最长秒数（0 只触发不等待）"
+    ),
 ) -> None:
-    """触发运行中代理的 OAuth 重认证."""
+    """触发运行中代理的 OAuth 重认证，并回显授权链接 / 设备码.
+
+    浏览器在代理所在主机弹出；远程主机没有浏览器时，这里打印的链接与代码就是
+    用户需要做的事（服务端经 ``/api/reauth/status`` 回传，#283）。
+    """
+    import time as _time
+
     import httpx as _httpx
 
+    base = f"http://127.0.0.1:{port}"
     try:
-        resp = _httpx.post(f"http://127.0.0.1:{port}/api/reauth/{provider}", timeout=5)
-        if resp.status_code == 202:
-            console.print(
-                f"[green]{provider} 重认证已触发，请在浏览器中完成登录[/green]"
-            )
-        elif resp.status_code == 404:
+        resp = _httpx.post(f"{base}/api/reauth/{provider}", timeout=5)
+        if resp.status_code == 404:
             console.print("[red]重认证不可用（代理未启用对应后端）[/red]")
-        else:
+            return
+        if resp.status_code != 202:
             console.print(f"[red]触发失败: {resp.status_code} {resp.text}[/red]")
+            return
+        console.print(f"[green]{provider} 重认证已触发，请在浏览器中完成登录[/green]")
+        shown = False
+        deadline = _time.monotonic() + max(0, wait)
+        while _time.monotonic() < deadline:
+            info = (
+                _httpx.get(f"{base}/api/reauth/status", timeout=5)
+                .json()
+                .get("providers", {})
+                .get(provider, {})
+            )
+            prompt = info.get("prompt") or {}
+            if prompt and not shown:
+                shown = True
+                if prompt.get("auth_url"):
+                    console.print("  🔗 请在浏览器中打开以下链接完成授权:")
+                    console.print(f"  {prompt['auth_url']}")
+                if prompt.get("verification_url"):
+                    console.print(
+                        f"  🔗 请在浏览器中打开: {prompt['verification_url']}"
+                    )
+                    console.print(f"  📋 并输入代码: {prompt.get('user_code', '')}")
+            state = info.get("state")
+            if state == "completed":
+                console.print(f"[green]{provider} 重认证成功[/green]")
+                return
+            if state == "failed":
+                console.print(
+                    f"[red]{provider} 重认证失败: {info.get('error', '')}[/red]"
+                )
+                return
+            _time.sleep(1)
+        if wait:
+            console.print(
+                "[yellow]等待超时，登录仍在后台进行；稍后可用 `auth status` 查看[/yellow]"
+            )
     except _httpx.ConnectError:
         console.print("[red]代理服务未运行[/red]")
 
@@ -187,12 +231,39 @@ def auth_logout(
 
 
 # ── 自动登录辅助 ─────────────────────────────────────────────
+
+
+# vendor 类型 → 判定「配置已显式提供凭证」的密钥字段
+_VENDOR_SECRET_FIELDS = {"copilot": "github_token", "antigravity": "refresh_token"}
+
+
+def _enabled_vendor(cfg: ProxyConfig, vendor_type: str) -> VendorConfig | None:
+    """``vendors[]`` 中首个启用且未显式配置凭证的 ``vendor_type`` 条目.
+
+    legacy flat 字段（``cfg.copilot`` / ``cfg.antigravity``）由 schema 校验器
+    迁入 ``vendors``，vendors 列表格式下则只有列表本身——统一以 ``cfg.vendors``
+    为准，避免列表格式下自动登录永不触发（#282）。
+    """
+    secret_field = _VENDOR_SECRET_FIELDS.get(vendor_type, "")
+    for vendor in cfg.vendors:
+        if vendor.vendor != vendor_type or not vendor.enabled:
+            continue
+        if secret_field and getattr(vendor, secret_field, ""):
+            continue  # 配置已显式提供凭证，不走 OAuth
+        return vendor
+    return None
+
+
 async def auto_login_if_needed(
-    cfg_path: Path | None = None, *, cfg: ProxyConfig | None = None
+    cfg_path: Path | None = None,
+    *,
+    cfg: ProxyConfig | None = None,
+    interactive: bool = True,
 ) -> None:
     """检查各 Provider 是否缺少凭证，自动触发浏览器登录.
 
-    仅对已启用、且未在 config 中显式提供凭证的 Tier 做检查。
+    仅对 ``vendors[]`` 中已启用、且未在配置里显式提供凭证的 copilot / antigravity
+    做检查（#282：此前只读 legacy flat 字段，vendors 列表格式下永不触发）。
     对 Google/Antigravity，若本地存在 refresh_token 且 access_token 过期，
     优先执行静默刷新，避免每次启动都重新走浏览器 OAuth。
 
@@ -201,8 +272,15 @@ async def auto_login_if_needed(
     2. refresh()    — Google access_token 过期且存在 refresh_token 时静默刷新
     3. validate()   — 网络验证已有凭证是否仍有效（仅在有凭证且未刷新时触发）
 
-    仍读取 legacy ``cfg.copilot`` / ``cfg.antigravity``（行为不变）。
+    ``interactive=False``（stdin 非 TTY：systemd / launchd / 容器等托管启动）时
+    整体跳过：浏览器 OAuth 没有人可以完成，GitHub device flow 轮询最长会阻塞
+    启动 5 分钟。只在 ``coding-proxy start`` 路径调用；Dashboard 的 restart /
+    apply 走进程内 generation 热切换，不经过这里。
     """
+    if not interactive:
+        logger.debug("stdin 非 TTY，跳过启动自动登录")
+        return
+
     from ..auth.providers.github import GitHubDeviceFlowProvider
     from ..auth.providers.google import GoogleOAuthProvider
 
@@ -215,7 +293,7 @@ async def auto_login_if_needed(
         return bool(result)
 
     # --- GitHub / Copilot ---
-    if cfg.copilot.enabled and not cfg.copilot.github_token:
+    if _enabled_vendor(cfg, "copilot") is not None:
         tokens = store.get("github")
         prov = GitHubDeviceFlowProvider()
         needs = await _resolve_needs_login(prov, tokens)
@@ -242,11 +320,12 @@ async def auto_login_if_needed(
             await prov.close()
 
     # --- Google / Antigravity ---
-    if cfg.antigravity.enabled and not cfg.antigravity.refresh_token:
+    antigravity = _enabled_vendor(cfg, "antigravity")
+    if antigravity is not None:
         tokens = store.get("google")
         prov = GoogleOAuthProvider(
-            client_id=cfg.auth.google_client_id,
-            client_secret=cfg.auth.google_client_secret,
+            client_id=antigravity.client_id or cfg.auth.google_client_id,
+            client_secret=(antigravity.client_secret or cfg.auth.google_client_secret),
         )
         needs = await _resolve_needs_login(prov, tokens)
         try:

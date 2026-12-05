@@ -695,6 +695,21 @@ class TokenLogger:
         row = await cursor.fetchone()
         return dict(row) if row else None
 
+    async def query_session_categories(self, session_key: str) -> list[str]:
+        """会话在 usage_log 里出现过的 client_category（去重、按出现序）；无记录返回空列表.
+
+        Model Bind 只对走路由链的客户端（cc / pi）生效，透传通道（antigravity /
+        api）的会话据此拒绝绑定（#327）。
+        """
+        if not self._db or not session_key:
+            return []
+        cursor = await self._db.execute(
+            "SELECT DISTINCT client_category FROM usage_log WHERE session_key = ?",
+            (session_key,),
+        )
+        rows = await cursor.fetchall()
+        return [row["client_category"] for row in rows if row["client_category"]]
+
     async def close(self) -> None:
         if self._db:
             await self._db.close()

@@ -3,7 +3,7 @@
 
 代理不存储请求体，历史会话的真实用户输入位于 Claude Code 本地转录
 ``~/.claude/projects/*/<session_id>.jsonl``。本脚本将转录中的 user 消息
-喂给与请求路径共用的 ``_derive_title_from_user_texts``（同一提取逻辑，
+喂给与请求路径共用的 ``derive_title_from_user_texts``（同一提取逻辑，
 含注入式模板载荷剥离），重算标题并回写 ``session_meta``。
 
 用法::
@@ -31,7 +31,7 @@ from pathlib import Path
 # 复用请求路径的标题推导逻辑（单一事实源）
 from coding.proxy.config.importer import load_offline_config
 from coding.proxy.config.loader import load_config
-from coding.proxy.routing.executor import _derive_title_from_user_texts
+from coding.proxy.routing.session_title import derive_title_from_user_texts
 
 PROJECTS_DIR = Path(
     os.path.expanduser(os.environ.get("BACKFILL_CC_PROJECTS", "~/.claude/projects"))
@@ -227,7 +227,7 @@ def main() -> int:
         if path is None:
             stats["no_transcript"] += 1
             continue
-        derived = _derive_title_from_user_texts(
+        derived = derive_title_from_user_texts(
             load_user_texts(path), exempt_prefixes=exempt_prefixes
         )
         if not derived:

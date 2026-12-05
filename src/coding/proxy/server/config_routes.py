@@ -266,16 +266,10 @@ def install_admin_surface(
         payload["errors"] = _unique(payload["errors"])
         return _json(200, payload)
 
-    @app.put("/api/config", include_in_schema=False)
-    async def put_config(request: Request) -> JSONResponse:
-        if (denied := _require_admin(request)) is not None:
-            return denied
-        manager = get_manager(request.app)
-        boot = _boot(request.app, manager)
-        if boot is not None and boot.resolved.mode == MODE_LEGACY:
-            return _json(423, {"error": "legacy_readonly", "message": _LEGACY_MSG})
+    async def _parse_body(request: Request) -> tuple[Any, JSONResponse | None]:
+        """请求体 JSON 解析（媒体类型 / 合法性 / 嵌套深度）；失败返回 4xx 响应."""
         if not is_json_media_type(request.headers.get("content-type")):
-            return _json(
+            return None, _json(
                 415,
                 {
                     "error": {
@@ -287,12 +281,26 @@ def install_admin_surface(
         try:
             payload = json.loads(await request.body(), parse_constant=_reject_constant)
         except (ValueError, RecursionError):
-            return _json(422, {"errors": [{"loc": [], "msg": "请求体必须为合法 JSON"}]})
+            return None, _json(
+                422, {"errors": [{"loc": [], "msg": "请求体必须为合法 JSON"}]}
+            )
         if _too_deep(payload):
             msg = f"请求体嵌套超过 {MAX_BODY_DEPTH} 层"
-            return _json(422, {"errors": [{"loc": [], "msg": msg}]})
+            return None, _json(422, {"errors": [{"loc": [], "msg": msg}]})
+        return payload, None
 
-        service = _service(boot)
+    async def _commit(
+        request: Request,
+        manager: Any,
+        boot: BootResult | None,
+        service: ConfigService,
+        payload: Any,
+        *,
+        actor: str,
+    ) -> JSONResponse:
+        """校验 → 持久化 →（有 manager 时）preflight 构建 + 启用新 generation."""
+        if boot is not None and boot.resolved.mode == MODE_LEGACY:
+            return _json(423, {"error": "legacy_readonly", "message": _LEGACY_MSG})
         prepared: dict[str, Any] = {}
 
         def _preflight(cfg: Any) -> None:
@@ -308,7 +316,7 @@ def install_admin_surface(
                 result = await run_in_threadpool(
                     service.apply_changes,
                     payload,
-                    actor="dashboard",
+                    actor=actor,
                     allow_bootstrap=False,
                     allow_env_any=False,
                     preflight=_preflight if manager is not None else None,
@@ -349,6 +357,128 @@ def install_admin_surface(
                 "reset_runtime": reset_runtime,
             },
         )
+
+    @app.put("/api/config", include_in_schema=False)
+    async def put_config(request: Request) -> JSONResponse:
+        if (denied := _require_admin(request)) is not None:
+            return denied
+        manager = get_manager(request.app)
+        boot = _boot(request.app, manager)
+        payload, bad = await _parse_body(request)
+        if bad is not None:
+            return bad
+        return await _commit(
+            request, manager, boot, _service(boot), payload, actor="dashboard"
+        )
+
+    # ── 变更历史与一键回滚（#286） ─────────────────────────────
+
+    @app.get("/api/config/history", include_in_schema=False)
+    async def get_history(request: Request) -> JSONResponse:
+        """变更历史（新 → 旧）：每条含变更的 section / 密钥路径与「与当前存储有差异」的 section."""
+        if (denied := _require_admin(request)) is not None:
+            return denied
+        try:
+            limit = int(request.query_params.get("limit") or 50)
+        except ValueError:
+            limit = 50
+        try:
+            rows = await run_in_threadpool(
+                _service(_boot(request.app, get_manager(request.app))).history, limit
+            )
+        except ConfigStoreError as exc:
+            return _unavailable(exc)
+        return _json(200, {"history": [_history_view(r) for r in rows]})
+
+    @app.get("/api/config/history/{history_id}", include_in_schema=False)
+    async def get_history_entry(request: Request, history_id: int) -> JSONResponse:
+        """单条历史的差异预览：有差异的 section 及「当前值 → 目标值」（不含密钥）.
+
+        ``?mode=after|before`` 与回滚同义，决定目标快照。
+        """
+        if (denied := _require_admin(request)) is not None:
+            return denied
+        service = _service(_boot(request.app, get_manager(request.app)))
+        mode = request.query_params.get("mode") or "after"
+        if mode not in ("after", "before"):
+            return _json(
+                422,
+                {
+                    "error": "invalid_request_error",
+                    "message": "mode 须为 after / before",
+                },
+            )
+        try:
+            entry = await run_in_threadpool(
+                service.history_entry, history_id, mode=mode
+            )
+        except ConfigStoreError as exc:
+            return _unavailable(exc)
+        if entry is None:
+            return _json(
+                404, {"error": "not_found", "message": f"历史条目不存在: #{history_id}"}
+            )
+        current = await run_in_threadpool(lambda: service.store.snapshot().sections)
+        view = _history_view(entry)
+        view["diff"] = list(entry["diff"])  # 目标（随 mode）与当前的差异
+        view["changes"] = [
+            {
+                "section": section,
+                "current": current.get(section),
+                "target": entry["target"].get(section),
+                "editable": section in EDITABLE_SECTIONS,
+            }
+            for section in entry["diff"]
+        ]
+        return _json(200, view)
+
+    @app.post("/api/config/history/{history_id}/rollback", include_in_schema=False)
+    async def rollback_history(request: Request, history_id: int) -> JSONResponse:
+        """一键回滚：把历史快照作为一次新写入提交并在线生效.
+
+        ``?mode=after``（默认）回到该条目之后的配置；``?mode=before`` 撤销该条目。
+        """
+        if (denied := _require_admin(request)) is not None:
+            return denied
+        manager = get_manager(request.app)
+        boot = _boot(request.app, manager)
+        if boot is not None and boot.resolved.mode == MODE_LEGACY:
+            return _json(423, {"error": "legacy_readonly", "message": _LEGACY_MSG})
+        service = _service(boot)
+        mode = request.query_params.get("mode") or "after"
+        try:
+            payload = await run_in_threadpool(
+                service.rollback_payload, history_id, mode=mode
+            )
+        except ValueError as exc:
+            return _json(409, {"error": "rollback_not_possible", "message": str(exc)})
+        except ConfigStoreError as exc:
+            return _unavailable(exc)
+        response = await _commit(
+            request,
+            manager,
+            boot,
+            service,
+            payload,
+            actor=f"rollback:{mode}#{history_id}",
+        )
+        if response.status_code == 200:
+            body = json.loads(bytes(response.body))
+            body["rolled_back"] = {"id": history_id, "mode": mode}
+            response = _json(200, body)
+        return response
+
+
+def _history_view(row: dict) -> dict:
+    """历史条目的 API 视图：不带快照正文，只带可读的变更摘要与差异 section 名."""
+    return {
+        "id": row["id"],
+        "at": row["at"],
+        "actor": row["actor"],
+        "sections": list(row.get("sections") or []),
+        "secret_paths": list(row.get("secret_paths") or []),
+        "diff": list(row.get("diff") or []),
+    }
 
 
 __all__ = [

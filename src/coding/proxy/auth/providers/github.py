@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import webbrowser
+from collections.abc import Callable
 from typing import Any
 
 import httpx
 
 from ..store import ProviderTokens
-from .base import OAuthProvider
+from .base import LoginPrompt, OAuthProvider
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +41,17 @@ class GitHubDeviceFlowProvider(OAuthProvider):
     def get_name(self) -> str:
         return "github"
 
-    async def login(self) -> ProviderTokens:
-        """执行 GitHub Device Flow，返回 OAuth token."""
+    async def login(
+        self,
+        *,
+        on_prompt: Callable[[LoginPrompt], None] | None = None,
+        open_browser: bool = True,
+    ) -> ProviderTokens:
+        """执行 GitHub Device Flow，返回 OAuth token.
+
+        ``on_prompt`` 收到验证链接与用户码（供 CLI / Dashboard 回显）；
+        ``open_browser=False`` 时不在本机弹浏览器。
+        """
         # Step 1: 请求 device code
         resp = await self._http.post(
             _DEVICE_CODE_URL,
@@ -66,7 +76,19 @@ class GitHubDeviceFlowProvider(OAuthProvider):
         print(f"\n  🔗 请在浏览器中访问: {verification_uri}")
         print(f"  📋 并输入代码: {user_code}\n")
 
-        webbrowser.open(verification_url)
+        if on_prompt is not None:
+            try:
+                on_prompt(
+                    LoginPrompt(
+                        provider="github",
+                        verification_url=verification_url,
+                        user_code=user_code,
+                    )
+                )
+            except Exception as exc:  # 回显失败不影响登录流程本身
+                logger.debug("login prompt callback failed: %s", type(exc).__name__)
+        if open_browser:
+            webbrowser.open(verification_url)
 
         # Step 3: 轮询等待用户完成授权
         for attempt in range(_MAX_POLL_ATTEMPTS):

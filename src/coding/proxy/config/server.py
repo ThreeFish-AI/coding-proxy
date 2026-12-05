@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from .home import default_compat_db_str, default_usage_db_str
+
+RemoteAdminPolicy = Literal["deny", "token"]
 
 
 class ServerConfig(BaseModel):
@@ -12,6 +16,13 @@ class ServerConfig(BaseModel):
     port: int = 3392
     # 管理面（Dashboard / 非透传 /api/*）额外允许的 Host 主机名；loopback 恒允许
     allowed_hosts: list[str] = Field(default_factory=list)
+    # 远程（非 loopback）访问管理面的策略（#287）：
+    #   deny  — Dashboard / 静态资源 / 非透传 /api/* 一律 403（默认；0.0.0.0 + 反代部署只暴露代理接口）
+    #   token — 管理 API 须带有效 X-Coding-Proxy-Admin（Dashboard 以 #admin= 片段带入后附在请求头）
+    remote_admin: RemoteAdminPolicy = Field(
+        default="deny",
+        description="远程管理面策略：deny 禁用 / token 需 admin token；修改需重启",
+    )
 
 
 class DatabaseConfig(BaseModel):
@@ -38,4 +49,4 @@ class LoggingConfig(BaseModel):
     backup_count: int = 5
 
 
-__all__ = ["ServerConfig", "DatabaseConfig", "LoggingConfig"]
+__all__ = ["RemoteAdminPolicy", "ServerConfig", "DatabaseConfig", "LoggingConfig"]

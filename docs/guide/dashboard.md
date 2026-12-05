@@ -10,6 +10,8 @@ coding-proxy 内置 Web 可视化看板，提供流量、用量、故障转移�
 http://127.0.0.1:3392/dashboard
 ```
 
+启动横幅打印的 Dashboard 链接带 `#admin=<token>` 片段（片段不随请求发送），Config 页与管理 API 据此鉴权。非 loopback 部署（`0.0.0.0` + 反向代理）默认**只有代理接口对外可用**，管理面远程访问一律 403；需要远程管理时执行 `coding-proxy config set server.remote_admin token` 并重启，再用带 `#admin=` 的完整链接访问（反向代理须保留原始 Host），详见 [HTTP API › 管理面访问策略](./api-reference.md#管理面访问策略)。
+
 ## 功能概览
 
 ### KPI 卡片
@@ -79,12 +81,22 @@ http://127.0.0.1:3392/dashboard
 | 供应商行（无订阅对应的供应商，如 copilot）                   | 仅该供应商的可用状态                         | 可拖拽   |
 | 订阅行（无路由 tier，如仅经 IDE gateway 透传的 Antigravity） | 仅订阅档位与用量，行尾灰字「未加入路由链」   | 不可拖拽 |
 
-- 行的先后顺序等于路由优先级：拖动行首的 ⠿ 手柄，或用 Tab 聚焦手柄后按 ↑ / ↓ 调整；运行时生效，保存配置后恢复为配置的 `tiers` 顺序，调整过程不重置配额；
+- 行的先后顺序等于路由优先级：拖动行首的 ⠿ 手柄，或用 Tab 聚焦手柄后按 ↑ / ↓ 调整；运行时生效并**写穿到 config.db 的 `tiers`**（重启不丢，Config 页 Tiers 随之更新；legacy 只读或存储不可用时退回只改内存，控制台提示原因），调整过程不重置熔断 / 配额等运行态；
 - 百分比有两种口径：用量格是上游账号的套餐额度，按窗口重置；悬停详情里的配额守卫用量是本代理自记的滑动窗口 Token 预算；
 - Claude Code 订阅的用量来自被动采集，只有 OAuth 订阅流量会回填，按 API key 计费的 anthropic 供应商会一直显示「等待首个请求」（悬停看说明）；
 - 订阅接口请求失败或服务未装配时，卡片底部显示「无订阅数据」，各供应商的可用状态照常展示；单家上游查询失败只在该行显示「查询失败」徽章（悬停看原因），不影响其他家。
 
 数据来源与上游契约见 [订阅状态面板](../arch/subscription-status.md)。
+
+走 OAuth 的供应商行（copilot / antigravity）在可用状态旁多一个 **🔑 登录** 入口：点击触发运行时重认证（等价 `coding-proxy auth reauth`），行内随即出现 **等待授权** 胶囊——Antigravity 是可直接点击的 Google 授权链接，copilot 是 GitHub 设备码（胶囊上显示代码，悬停看验证页链接），授权完成 5 分钟内显示「✓ 已登录」，失败显示「登录失败 · 重试」。浏览器仍会在代理所在主机弹出；远端主机没有浏览器时，这里（或 CLI 终端）的链接与代码就是用户要做的事。
+
+### Sessions 页
+
+Sessions 页按会话聚合 24 小时内的请求：Token、请求数、成功率、所用模型与供应商，展开一行看标题、最近活跃、平均延迟与客户端类别。
+
+- **Session ID 单元格第二行**：Claude Code 会话显示 device / account 短标识；透传通道（Antigravity IDE）的会话 key 是裸 uuid，没有这两项，改显示客户端类别加「透传」标记，不再渲染空的「dev: · acct:」。
+- **Model Bind**：只对走路由链的客户端（Claude Code / PI）生效；透传会话该列显示占位「透传」，后端对这类会话的绑定请求返回 422（此前返回 200 却永不生效）。
+- **标题**：Antigravity 会话的标题取自首个用户请求 `<USER_REQUEST>` 壳内原文；上下文压缩后才被代理看到的长会话，只有压缩块里保留了 `<INITIAL_USER_REQUEST>` 时才能成题；sub-agent 轨迹取父 agent 派发的任务正文。拿不到标题的形态保持「–」，只记 DEBUG 原因码。
 
 ### 供应商状态复位
 
@@ -121,6 +133,7 @@ Config 页签在线编辑配置存储（`~/.coding-proxy/config.db`）：Vendors
 - **冲突与校验**：并发修改返回 409（只重载冲突 section）；校验错误定位到具体字段行内展示，保存栏列出出错字段的可读名称，且从不回显输入值。
 - **密钥**：只写不读，展示 Stored / Env / Empty 状态与尾 4 位（长度 ≥ 16 时）；vendor 目标地址变化时自动清空关联密钥并在确认框提示，确认框的字段差异不含密钥字段。
 - **键盘**：添加行后新行滚入视口并聚焦第一个输入框；排序、展开、切换 section 后焦点留在原控件或新的激活项上。字段名在窄窗口下不截断（label 列最窄 104px），视口 640px 以下 label 与控件分两行。
+- **变更历史（System › History）**：每次保存（Dashboard / CLI / Overview 拖拽与并行度调整）记一条，保留最近 50 条，列出时间、来源（`dashboard` / `cli` / `dashboard-runtime` / `rollback:…`）与变更的 section / 密钥路径。**回到此版**把配置还原到该条目之后的值，**撤销**还原到它之前的值；两者都先弹确认框列出「当前 → 目标」的字段差异，回滚后在线生效并自身记一条。只还原可编辑 section 的配置值，不改动密钥与需重启的 bootstrap 字段。
 
 ![Config 页 — Vendors 编辑与密钥三态控件](../../assets/dashboard/config-tab.png)
 

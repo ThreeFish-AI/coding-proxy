@@ -22,26 +22,28 @@ from coding.proxy.compat.canonical import (
 )
 from coding.proxy.config.session_policy import TitleVendorBinding
 from coding.proxy.routing.executor import (
-    _FALLBACK_TITLE_MAX_LEN,
-    _INJECTED_PAYLOAD_TITLE_MAX_LEN,
-    _SESSION_TITLE_MAX_LEN,
     _VENDOR_PROTOCOL_LABEL_MAP,
     _build_semantic_rejection_diagnostic,
-    _derive_title_from_user_texts,
-    _extract_session_probe_payload,
     _extract_session_title,
     _extract_title_from_images,
     _extract_title_from_metadata,
     _extract_title_from_tool_results,
-    _extract_title_from_user_text,
     _has_tool_results,
     _is_likely_request_format_error,
     _log_vendor_response_error,
     _RouteExecutor,
-    _sanitize_user_text,
 )
 from coding.proxy.routing.session_manager import RouteSessionManager
 from coding.proxy.routing.session_policy import SessionPolicyResolver
+from coding.proxy.routing.session_title import (
+    FALLBACK_TITLE_MAX_LEN,
+    INJECTED_PAYLOAD_TITLE_MAX_LEN,
+    SESSION_TITLE_MAX_LEN,
+    derive_title_from_user_texts,
+    extract_session_probe_payload,
+    extract_title_from_user_text,
+    sanitize_user_text,
+)
 from coding.proxy.routing.tier import VendorTier
 from coding.proxy.routing.usage_recorder import UsageRecorder
 from coding.proxy.vendors.base import (
@@ -2212,7 +2214,7 @@ class TestBuildSemanticRejectionDiagnostic:
 
 
 class TestSanitizeUserText:
-    """``_sanitize_user_text`` — 剥离 CC 注入的系统级 XML 块.
+    """``sanitize_user_text`` — 剥离 CC 注入的系统级 XML 块.
 
     覆盖典型 system-reminder/user-preferences 噪声、slash command
     短路、空白折叠与边界场景。
@@ -2220,11 +2222,11 @@ class TestSanitizeUserText:
 
     def test_strips_system_reminder(self):
         raw = "<system-reminder>MCP 指令</system-reminder>这是用户真实输入"
-        assert _sanitize_user_text(raw) == "这是用户真实输入"
+        assert sanitize_user_text(raw) == "这是用户真实输入"
 
     def test_strips_user_preferences(self):
         raw = "用户问题<user-preferences>遵循 AGENTS.md</user-preferences>"
-        assert _sanitize_user_text(raw) == "用户问题"
+        assert sanitize_user_text(raw) == "用户问题"
 
     def test_strips_multiple_noise_blocks(self):
         raw = (
@@ -2235,7 +2237,7 @@ class TestSanitizeUserText:
             "真实输入文本"
             "<user-preferences>P</user-preferences>"
         )
-        assert _sanitize_user_text(raw) == "真实输入文本"
+        assert sanitize_user_text(raw) == "真实输入文本"
 
     def test_strips_multiline_system_reminder(self):
         """多行 system-reminder 块需被 DOTALL 完整匹配剥离."""
@@ -2246,12 +2248,12 @@ class TestSanitizeUserText:
             "</system-reminder>\n"
             "TITLE 中的 Session 标题应当取自用户输入"
         )
-        assert _sanitize_user_text(raw) == "TITLE 中的 Session 标题应当取自用户输入"
+        assert sanitize_user_text(raw) == "TITLE 中的 Session 标题应当取自用户输入"
 
     def test_strips_tag_with_attributes(self):
         """容忍标签携带属性(如 <system-reminder type="x">)."""
         raw = '<system-reminder type="x">noise</system-reminder>真实'
-        assert _sanitize_user_text(raw) == "真实"
+        assert sanitize_user_text(raw) == "真实"
 
     def test_slash_command_with_args(self):
         raw = (
@@ -2259,54 +2261,54 @@ class TestSanitizeUserText:
             "<command-name>/commit</command-name>"
             "<command-args>修复标题</command-args>"
         )
-        assert _sanitize_user_text(raw) == "/commit 修复标题"
+        assert sanitize_user_text(raw) == "/commit 修复标题"
 
     def test_slash_command_no_args(self):
         raw = "<command-name>/review</command-name>"
-        assert _sanitize_user_text(raw) == "/review"
+        assert sanitize_user_text(raw) == "/review"
 
     def test_collapses_whitespace(self):
         raw = "<system-reminder>X</system-reminder>\n\n   多余  空白\t\t折叠   "
-        assert _sanitize_user_text(raw) == "多余 空白 折叠"
+        assert sanitize_user_text(raw) == "多余 空白 折叠"
 
     def test_empty_after_strip(self):
         raw = "<system-reminder>仅噪声</system-reminder>"
-        assert _sanitize_user_text(raw) == ""
+        assert sanitize_user_text(raw) == ""
 
     def test_empty_input(self):
-        assert _sanitize_user_text("") == ""
+        assert sanitize_user_text("") == ""
 
     def test_preserves_user_xml_like_content(self):
         """用户输入中合法的 XML/HTML 片段(非白名单标签)需完整保留."""
         raw = "请帮我审查这段代码:<div>hello</div> 是否符合规范?"
-        assert _sanitize_user_text(raw) == raw
+        assert sanitize_user_text(raw) == raw
 
     def test_strips_local_command_output(self):
         raw = "<local-command-stdout>build ok</local-command-stdout>构建后的下一步问题"
-        assert _sanitize_user_text(raw) == "构建后的下一步问题"
+        assert sanitize_user_text(raw) == "构建后的下一步问题"
 
     def test_strips_session_tag(self):
         """``<session>`` 标签应被完整剥离,不残留在标题中."""
         raw = "<session>session metadata</session>用户真实输入文本"
-        assert _sanitize_user_text(raw) == "用户真实输入文本"
+        assert sanitize_user_text(raw) == "用户真实输入文本"
 
     def test_strips_session_tag_multiline(self):
         raw = "<session>\nline1\nline2\n</session>真实标题"
-        assert _sanitize_user_text(raw) == "真实标题"
+        assert sanitize_user_text(raw) == "真实标题"
 
     def test_strips_artifact_metadata_tag(self):
         """``<artifactMetadata>`` 标签应被完整剥离."""
         raw = "<artifactMetadata>artifact context</artifactMetadata>用户文本"
-        assert _sanitize_user_text(raw) == "用户文本"
+        assert sanitize_user_text(raw) == "用户文本"
 
     def test_strips_thinking_tag(self):
         """``<thinking>`` 标签应被完整剥离."""
         raw = "<thinking>内部推理过程</thinking>用户实际提问"
-        assert _sanitize_user_text(raw) == "用户实际提问"
+        assert sanitize_user_text(raw) == "用户实际提问"
 
     def test_strips_thinking_tag_multiline(self):
         raw = "<thinking>\nline1\nline2\n</thinking>清理后文本"
-        assert _sanitize_user_text(raw) == "清理后文本"
+        assert sanitize_user_text(raw) == "清理后文本"
 
     # ── <session> 标签包裹用户文本的二次回退 ──
 
@@ -2317,7 +2319,7 @@ class TestSanitizeUserText:
         远优于完全回退到 '[Session] model_name'.
         """
         raw = "<session>session metadata\n用户真实提问内容</session>"
-        result = _sanitize_user_text(raw)
+        result = sanitize_user_text(raw)
         assert "用户真实提问内容" in result
 
     def test_session_tag_wrapping_with_inner_noise(self):
@@ -2328,19 +2330,19 @@ class TestSanitizeUserText:
             "用户真实输入"
             "</session>"
         )
-        result = _sanitize_user_text(raw)
+        result = sanitize_user_text(raw)
         assert "用户真实输入" in result
         assert "噪声内容" not in result
 
     def test_session_tag_prefix_still_works(self):
         """用户文本在 <session> 标签之后(原有行为)仍正确."""
         raw = "<session>metadata</session>用户文本在外部"
-        assert _sanitize_user_text(raw) == "用户文本在外部"
+        assert sanitize_user_text(raw) == "用户文本在外部"
 
     def test_all_noise_inside_session_tag(self):
         """<session> 内部全是噪声时,二次回退仍返回空."""
         raw = "<session><system-reminder>纯噪声</system-reminder></session>"
-        assert _sanitize_user_text(raw) == ""
+        assert sanitize_user_text(raw) == ""
 
 
 class TestExtractSessionTitle:
@@ -2354,8 +2356,8 @@ class TestExtractSessionTitle:
         long_text = "用户输入文本" * 200
         req = self._build_request([{"role": "user", "content": long_text}])
         title = _extract_session_title(req)
-        assert len(title) == _SESSION_TITLE_MAX_LEN
-        assert title == long_text[:_SESSION_TITLE_MAX_LEN]
+        assert len(title) == SESSION_TITLE_MAX_LEN
+        assert title == long_text[:SESSION_TITLE_MAX_LEN]
 
     def test_strips_noise_from_first_user_message(self):
         raw = (
@@ -2378,7 +2380,7 @@ class TestExtractSessionTitle:
         req = self._build_request([{"role": "user", "content": raw}])
         title = _extract_session_title(req)
         assert title.startswith("TITLE 中的 Session")
-        assert len(title) <= _SESSION_TITLE_MAX_LEN
+        assert len(title) <= SESSION_TITLE_MAX_LEN
 
     def test_extracts_slash_command(self):
         raw = (
@@ -2723,7 +2725,7 @@ class TestExtractInjectedPromptTitle:
         req = self._build_request([{"role": "user", "content": raw}])
         title = _extract_session_title(req)
         assert title.startswith("[会话命名] 长载荷")
-        assert len(title) == _INJECTED_PAYLOAD_TITLE_MAX_LEN
+        assert len(title) == INJECTED_PAYLOAD_TITLE_MAX_LEN
 
     def test_injected_tag_subject_to_exempt_prefix(self):
         """注入式家族标签命中豁免前缀 → L1 回退到后续层级."""
@@ -2877,7 +2879,7 @@ class TestExtractInjectedPromptTitle:
 
 
 class TestExtractSessionProbePayload:
-    """``_extract_session_probe_payload`` — CC 内部标题探测消息的载荷提取."""
+    """``extract_session_probe_payload`` — CC 内部标题探测消息的载荷提取."""
 
     def test_tag_plus_current_instruction_with_payload(self):
         """CC 2.1.325 主形态：未闭合 <session> 壳 + 语言指令 + 真实输入."""
@@ -2885,7 +2887,7 @@ class TestExtractSessionProbePayload:
             "<session> Write the title in 简体中文. Keep technical terms and "
             "code identifiers in their original form. 修复 dashboard 会话标题问题"
         )
-        assert _extract_session_probe_payload(cleaned) == "修复 dashboard 会话标题问题"
+        assert extract_session_probe_payload(cleaned) == "修复 dashboard 会话标题问题"
 
     def test_predominant_language_variant_with_payload(self):
         """无语言设置变体：指令以 instructions. 收尾,载荷随其后."""
@@ -2894,17 +2896,17 @@ class TestExtractSessionProbePayload:
             "word or code token in another language doesn't change it, and neither "
             "does the English of these instructions. 对 executor 做正交分解"
         )
-        assert _extract_session_probe_payload(cleaned) == "对 executor 做正交分解"
+        assert extract_session_probe_payload(cleaned) == "对 executor 做正交分解"
 
     def test_legacy_comma_variant_with_payload(self):
         """legacy 逗号变体：指令以 wrote in, 收尾,载荷随其后."""
         cleaned = "Write the title in the language the user wrote in, Please review the changes"
-        assert _extract_session_probe_payload(cleaned) == "Please review the changes"
+        assert extract_session_probe_payload(cleaned) == "Please review the changes"
 
     def test_bare_tag_wraps_real_input(self):
         """legacy 裸 <session> 壳形态：标签后直接是真实输入,无指令句."""
         assert (
-            _extract_session_probe_payload("<session> Fix the failing CI job")
+            extract_session_probe_payload("<session> Fix the failing CI job")
             == "Fix the failing CI job"
         )
 
@@ -2914,15 +2916,15 @@ class TestExtractSessionProbePayload:
             "Write the title in 简体中文. Keep technical terms and code "
             "identifiers in their original form."
         )
-        assert _extract_session_probe_payload(cleaned) == ""
+        assert extract_session_probe_payload(cleaned) == ""
 
     def test_unknown_instruction_variant_returns_empty(self):
         """未知模板变体(句尾锚定未命中) → 按无载荷跳过,不产出垃圾标题."""
-        assert _extract_session_probe_payload("Write the title in a haiku style") == ""
+        assert extract_session_probe_payload("Write the title in a haiku style") == ""
 
     def test_non_probe_text_returns_none(self):
         """非探测消息 → None(按真实用户输入继续处理)."""
-        assert _extract_session_probe_payload("普通的用户业务输入") is None
+        assert extract_session_probe_payload("普通的用户业务输入") is None
 
 
 class TestProbeTitleEndToEnd:
@@ -2972,17 +2974,17 @@ class TestProbeTitleEndToEnd:
 
 
 class TestDeriveTitleFromUserTexts:
-    """``_derive_title_from_user_texts`` — 请求路径与历史回填共用的推导入口."""
+    """``derive_title_from_user_texts`` — 请求路径与历史回填共用的推导入口."""
 
     def test_returns_first_real_input(self):
         assert (
-            _derive_title_from_user_texts(["", "首个真实输入", "第二条"])
+            derive_title_from_user_texts(["", "首个真实输入", "第二条"])
             == "首个真实输入"
         )
 
     def test_skips_exempt_and_injected_without_payload(self):
         assert (
-            _derive_title_from_user_texts(
+            derive_title_from_user_texts(
                 [
                     "Write the title in the language ...",
                     "You are a memory relevance compressor utility. 纯模板无分隔符",
@@ -2995,7 +2997,7 @@ class TestDeriveTitleFromUserTexts:
 
     def test_returns_empty_when_all_skipped(self):
         assert (
-            _derive_title_from_user_texts(["<system-reminder>纯噪声</system-reminder>"])
+            derive_title_from_user_texts(["<system-reminder>纯噪声</system-reminder>"])
             == ""
         )
 
@@ -3006,7 +3008,7 @@ class TestDeriveTitleFromUserTexts:
 
 
 class TestExtractTitleFromUserText:
-    """Level 1 辅助函数 ``_extract_title_from_user_text``."""
+    """Level 1 辅助函数 ``extract_title_from_user_text``."""
 
     def test_returns_first_non_empty_user_text(self):
         from coding.proxy.model.compat import CanonicalMessagePart, CanonicalPartType
@@ -3016,7 +3018,7 @@ class TestExtractTitleFromUserText:
                 type=CanonicalPartType.TEXT, role="user", text="用户输入"
             ),
         ]
-        assert _extract_title_from_user_text(msgs) == "用户输入"
+        assert extract_title_from_user_text(msgs) == "用户输入"
 
     def test_skips_assistant_text(self):
         from coding.proxy.model.compat import CanonicalMessagePart, CanonicalPartType
@@ -3029,7 +3031,7 @@ class TestExtractTitleFromUserText:
                 type=CanonicalPartType.TEXT, role="user", text="用户问题"
             ),
         ]
-        assert _extract_title_from_user_text(msgs) == "用户问题"
+        assert extract_title_from_user_text(msgs) == "用户问题"
 
     def test_returns_empty_for_noise_only(self):
         from coding.proxy.model.compat import CanonicalMessagePart, CanonicalPartType
@@ -3041,7 +3043,7 @@ class TestExtractTitleFromUserText:
                 text="<system-reminder>纯噪声</system-reminder>",
             ),
         ]
-        assert _extract_title_from_user_text(msgs) == ""
+        assert extract_title_from_user_text(msgs) == ""
 
     # ── 豁免前缀（exempt_prefixes）—— 过滤注入式 Prompt ──
 
@@ -3060,7 +3062,7 @@ class TestExtractTitleFromUserText:
             ),
         ]
         assert (
-            _extract_title_from_user_text(
+            extract_title_from_user_text(
                 msgs, exempt_prefixes=["Write the title in the language"]
             )
             == "帮我重构 executor"
@@ -3079,7 +3081,7 @@ class TestExtractTitleFromUserText:
         ]
         # 前缀小写、输入首字母大写 → 不命中，正常返回
         assert (
-            _extract_title_from_user_text(
+            extract_title_from_user_text(
                 msgs, exempt_prefixes=["keep the session title"]
             )
             == "Keep the session title short and specific."
@@ -3096,7 +3098,7 @@ class TestExtractTitleFromUserText:
                 text="Keep the session title short and specific.",
             ),
         ]
-        assert _extract_title_from_user_text(msgs) == (
+        assert extract_title_from_user_text(msgs) == (
             "Keep the session title short and specific."
         )
 
@@ -3111,7 +3113,7 @@ class TestExtractTitleFromUserText:
                 text="Keep the session title short and specific.",
             ),
         ]
-        assert _extract_title_from_user_text(msgs, exempt_prefixes=[]) == (
+        assert extract_title_from_user_text(msgs, exempt_prefixes=[]) == (
             "Keep the session title short and specific."
         )
 
@@ -3132,7 +3134,7 @@ class TestExtractTitleFromUserText:
             ),
         ]
         assert (
-            _extract_title_from_user_text(
+            extract_title_from_user_text(
                 msgs, exempt_prefixes=["Write the title in the language"]
             )
             == ""
@@ -3153,7 +3155,7 @@ class TestExtractTitleFromUserText:
             ),
         ]
         assert (
-            _extract_title_from_user_text(
+            extract_title_from_user_text(
                 msgs, exempt_prefixes=["Write the title in the language"]
             )
             == "真实业务问题"
@@ -3174,7 +3176,7 @@ class TestExtractTitleFromUserText:
             ),
         ]
         assert (
-            _extract_title_from_user_text(
+            extract_title_from_user_text(
                 msgs, exempt_prefixes=["IGNORE_PREFIX_A", "IGNORE_PREFIX_B"]
             )
             == "第二输入"
@@ -3218,7 +3220,7 @@ class TestExtractTitleFromToolResults:
         ]
         title = _extract_title_from_tool_results(msgs)
         assert title.startswith("[Tool output] ")
-        assert len(title) <= len("[Tool output] ") + _FALLBACK_TITLE_MAX_LEN
+        assert len(title) <= len("[Tool output] ") + FALLBACK_TITLE_MAX_LEN
 
     def test_sanitizes_noise_in_tool_result(self):
         from coding.proxy.model.compat import CanonicalMessagePart, CanonicalPartType

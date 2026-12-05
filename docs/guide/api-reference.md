@@ -15,6 +15,9 @@
   - [4. GET /health](#4-get-health)
   - [5. GET /api/status](#5-get-apistatus)
   - [6. POST /api/reset](#6-post-apireset)
+  - [6.1 PUT /api/tier-order](#61-put-apitier-order)
+  - [6.2 PUT /api/concurrency](#62-put-apiconcurrency)
+  - [6.3 Session-Vendor 绑定](#63-session-vendor-绑定)
   - [7. GET /api/copilot/diagnostics](#7-get-apicopilotdiagnostics)
   - [8. GET /api/copilot/models](#8-get-apicopilotmodels)
   - [9. GET /api/reauth/status](#9-get-apireauthstatus)
@@ -22,6 +25,7 @@
   - [11. 配置管理端点](#11-配置管理端点)
     - [11.1 GET /api/config](#111-get-apiconfig)
     - [11.2 PUT /api/config](#112-put-apiconfig)
+    - [11.3 变更历史与回滚](#113-变更历史与回滚)
   - [12. Dashboard 端点](#12-dashboard-端点)
     - [12.1 GET /dashboard](#121-get-dashboard)
     - [12.2 GET /api/dashboard/summary](#122-get-apidashboardsummary)
@@ -34,6 +38,13 @@
     - [15.2 POST /api/dashboard/clients/{category}/setup](#152-post-apidashboardclientscategorysetup)
 
 </details>
+
+### 管理面访问策略
+
+管理面 = Dashboard、静态资源与非透传的 `/api/*`。本机（loopback）访问沿用旧行为：只有 `/api/config*` 要求 `X-Coding-Proxy-Admin`。**远程**访问（请求 Host 或连接对端不是 loopback / 本机 IP，含反向代理）按 [`server.remote_admin`](../arch/config-reference.md) 处置（#287）：
+
+- `deny`（默认）：管理面一律 403，`0.0.0.0` 部署只暴露代理接口（`/v1/*` 与原生 / Antigravity 透传不受影响）；
+- `token`：非透传 `/api/*` 须带有效 `X-Coding-Proxy-Admin`（401 否则）；Dashboard 页面与静态资源照常可达，前端把启动横幅链接里 `#admin=` 片段带入的 token 附在请求头。反向代理须保留原始 Host（改写为 loopback 的部署无法区分远程与本机）。
 
 ## 1. HEAD / 和 GET /
 
@@ -288,6 +299,42 @@ curl -X POST http://127.0.0.1:3392/api/reset \
 
 > **仅复位状态，不清用量**：配额守卫的滑动窗口用量计数（`window_usage_tokens` / `usage_percent`）**原样保留**。该基线仅在进程启动时从数据库回填，一旦清零，Dashboard 的配额百分比会永久停在 0% 直到重启。若某 vendor 窗口用量确已超过 `token_budget × threshold_percent`，守卫**保持** `QUOTA_EXCEEDED`（不伪造用量），但仍会清除上游 cap 错误卡死标志并把被 `Retry-After` 拉长的探测间隔还原为默认值；真正被解开的是熔断、Rate Limit 与 cap 错误卡死标志。
 
+### 6.1 PUT /api/tier-order
+
+替换整条 N-tier 链路顺序（纯重排序：不重置熔断器 / 配额守卫 / 限流，保留当日用量）。顺序同时**写穿**到 config.db 的 `tiers` section，重启后保持（#285）；不做 generation 热切换，运行态不受影响。
+
+```bash
+curl -X PUT http://127.0.0.1:3392/api/tier-order \
+  -H "Content-Type: application/json" \
+  -d '{"vendors": ["zhipu", "anthropic", "copilot"]}'
+# {"ok": true, "tier_order": ["zhipu", "anthropic", "copilot"], "persisted": true, "tiers_revision": 3}
+```
+
+`vendors` 必须覆盖当前全部启用 vendor；重复 / 未知 / 缺失返回 400（此时存储与运行时都不变）。`persisted=false` 表示运行时已重排但未能写入 config.db（`persist_error` 给出原因：legacy 只读、存储未初始化或暂不可用），重启后回到配置顺序。`POST /api/reset` 带 `vendors` 的重排序同样写穿。远程访问（[server.remote_admin=token](../arch/config-reference.md)）须带 `X-Coding-Proxy-Admin`。
+
+### 6.2 PUT /api/concurrency
+
+运行时修改某 vendor 某模型的 Model Calling 并行度，并写穿到 config.db 的 `vendors.<type>.concurrency.models`（#285）。
+
+```bash
+curl -X PUT http://127.0.0.1:3392/api/concurrency \
+  -H "Content-Type: application/json" \
+  -d '{"tier": "zhipu", "model": "glm-5.4", "limit": 7}'
+# {"ok": true, "tier": "zhipu", "model": "glm-5.4", "limit": 7, "persisted": true, "vendors_revision": 5}
+```
+
+`limit` 为 1~20 的整数；monitor 模式（未配置 concurrency）的 vendor 返回 422。
+
+### 6.3 Session-Vendor 绑定
+
+- `PUT /api/session-vendor`：为 session key 绑定 vendor 优先级与可选的模型覆盖（Model Bind），`GET` 列出、`DELETE /api/session-vendor/{session_key}` 解除。绑定只被路由链消费，**对走路由链的客户端（Claude Code `cc` / `pi`）生效**；会话只来自透传通道（`antigravity` / `api`）时返回 422（#327，此前返回 200 后静默不生效），无用量记录的新会话照常可绑。
+
+```bash
+curl -X PUT http://127.0.0.1:3392/api/session-vendor \
+  -H "Content-Type: application/json" \
+  -d '{"session_key": "<key>", "model": "glm-5.4"}'
+```
+
 ## 7. GET /api/copilot/diagnostics
 
 返回 Copilot 认证与交换链路的脱敏诊断信息。
@@ -310,11 +357,15 @@ curl http://127.0.0.1:3392/api/copilot/models
 
 ## 9. GET /api/reauth/status
 
-查询运行时重认证状态。
+查询运行时重认证状态。登录进行中时带 `prompt`（授权链接或设备码），供远端 Dashboard / CLI 回显「用户接下来要做什么」——浏览器只在代理所在主机弹出（#283）。
 
 ```bash
 curl http://127.0.0.1:3392/api/reauth/status
+# {"providers": {"google": {"state": "pending", "prompt": {"provider": "google", "auth_url": "https://accounts.google.com/o/oauth2/v2/auth?..."}}}}
+# github 形态：{"provider": "github", "verification_url": "https://github.com/login/device", "user_code": "ABCD-1234"}
 ```
+
+`state` 取 `idle` / `pending` / `completed`（附 `completed_ago_seconds`）/ `failed`（附 `error`）。
 
 ## 10. POST /api/reauth/{provider}
 
@@ -330,7 +381,7 @@ curl -X POST http://127.0.0.1:3392/api/reauth/github
 | ------------ | ---------------------------------- |
 | `{provider}` | provider 名称：`github` / `google` |
 
-返回 202 表示重认证请求已接收，用户需在浏览器中完成授权。
+返回 202 表示重认证请求已接收，用户需在浏览器中完成授权；授权链接 / 设备码经 `GET /api/reauth/status` 的 `prompt` 回传（`coding-proxy auth reauth` 会在终端打印并等待结果）。Google 回调等待全程异步且带 2 分钟超时，不再阻塞代理事件循环。
 
 ## 11. 配置管理端点
 
@@ -360,6 +411,24 @@ curl -X PUT -H "X-Coding-Proxy-Admin: $TOKEN" http://127.0.0.1:3392/api/config \
   -H "Content-Type: application/json" \
   -d '{"revisions": {"tiers": 0}, "sections": {"tiers": ["zhipu", "anthropic"]}}'
 ```
+
+### 11.3 变更历史与回滚
+
+每次成功写入（Dashboard 保存 / CLI / Overview 运行时调整写穿 / 回滚本身）在 config.db 记一条历史，保留最近 50 条。快照只含非密钥 section 的覆盖值；回滚只还原可编辑 section，不改动密钥与 bootstrap 字段。
+
+```bash
+# 列表（新 → 旧）：sections / secret_paths 为该次变更，diff 为与当前存储有差异的 section
+curl -H "X-Coding-Proxy-Admin: $TOKEN" "http://127.0.0.1:3392/api/config/history?limit=50"
+
+# 单条差异预览：changes[] 给出有差异 section 的 当前值 → 快照值
+curl -H "X-Coding-Proxy-Admin: $TOKEN" http://127.0.0.1:3392/api/config/history/12
+
+# 回滚并在线生效（响应同 PUT /api/config，另带 rolled_back）
+curl -X POST -H "X-Coding-Proxy-Admin: $TOKEN" http://127.0.0.1:3392/api/config/history/12/rollback            # 回到 #12 之后的配置
+curl -X POST -H "X-Coding-Proxy-Admin: $TOKEN" "http://127.0.0.1:3392/api/config/history/12/rollback?mode=before"  # 撤销 #12（之前的配置；没有更旧条目即恢复默认）
+```
+
+目标与当前无差异、条目不存在或模式非法时返回 409 / 409；存储不可用返回 503。Dashboard 入口：Config → System → History。
 
 ## 12. Dashboard 端点
 

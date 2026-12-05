@@ -528,6 +528,7 @@ _ROW_FUNCTION_SIGNATURES = (
     "function renderQuotaCell(",
     "function tierAvailability(",
     "function tierAvailabilityTitle(",
+    "function reauthBadgeHTML(",
     "function _tierZoneHTML(",
     "function _tierInitial(",
     "function fmtResetCountdown(",
@@ -552,7 +553,9 @@ _ROW_FUNCTION_SIGNATURES = (
 
 def _row_sources(script: str) -> list[str]:
     """合并卡渲染链路的全部函数源码（取页面内联脚本，不在测试里另抄）."""
-    return [_vendor_name_sources(script)] + [
+    start = script.index("// tier 名 → OAuth provider 名")
+    state = script[start : script.index("function reauthBadgeHTML(", start)]
+    return [_vendor_name_sources(script), state] + [
         _extract_function(script, signature) for signature in _ROW_FUNCTION_SIGNATURES
     ]
 
@@ -738,6 +741,8 @@ _DRAG_PRELUDE = textwrap.dedent(
         if (gate) gate.settle = settle; else settle();      // 扣住响应，由用例决定何时返回
       });
     }
+    function apiFetch(url, opts) { return fetch(url, opts); }   // 同页面：附 token 头的封装，harness 透传
+    function warnIfNotPersisted() {}                             // 写穿提示只走 console
     function fetchJSON(url) {
       if (url !== '/api/status') return Promise.resolve({});
       const snapshot = serverStatus();                      // 响应内容取请求发出那一刻的服务端状态
@@ -1067,3 +1072,102 @@ def test_status_refresh_guards_confirmed_order(client: TestClient):
         source = _extract_function(script, signature)
         assert "fetchTierStatus()" in source
         assert "fetchJSON('/api/status')" not in source
+
+
+@pytest.mark.skipif(_NODE is None, reason="node 不可用")
+def test_reauth_badge_states_and_delegated_click(client: TestClient, tmp_path):
+    """OAuth 凭证登录入口（#283）：idle 出「🔑 登录」、pending 出可点的授权链接 / 设备码、
+    failed 出「重试」；copilot ↔ github、antigravity ↔ google；点击经 data-reauth 委托触发."""
+    script = _inline_script(client.get("/dashboard").text)
+    assert 'onclick="triggerReauth(' not in script, "行节点不得内联 onclick"
+    assert "fetchReauthStatus()," in script
+    assert "updateReauthStatus(reauth);" in script
+    listener = _extract_function(
+        script,
+        "document.addEventListener('click', function (e) {\n  const btn = e.target.closest('[data-reauth]');",
+    )
+    assert "triggerReauth(btn.getAttribute('data-reauth'), btn);" in listener
+    harness = (
+        textwrap.dedent(
+            r"""
+        const assert = require('assert');
+        function escapeHtml(s) { return String(s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+        function tierAvailability() { return null; }
+        function tierAvailabilityTitle(t) { return t.name; }
+        const listeners = {};
+        const document = { addEventListener: (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); } };
+        let triggered = [];
+        function triggerReauth(provider, btn) { triggered.push([provider, btn && btn.disabled]); }
+        """
+        )
+        + _extract_function(script, "function updateReauthStatus(")
+        + "\n".join(
+            src
+            for src in _row_sources(script)
+            if "function tierAvailability(" not in src
+            and "function tierAvailabilityTitle(" not in src
+            and not src.startswith("function escapeHtml(")
+        )
+        + listener
+        + ");"
+        + textwrap.dedent(
+            r"""
+        // degraded / 未启用：协调器为空 → 不出入口
+        updateReauthStatus({ providers: {} });
+        assert.strictEqual(reauthBadgeHTML('copilot'), '');
+
+        updateReauthStatus({ providers: {
+          github: { state: 'idle' },
+          google: { state: 'pending', prompt: { provider: 'google', auth_url: 'https://accounts.google.com/x?state=1' } },
+        } });
+        const idle = reauthBadgeHTML('copilot');
+        assert.ok(idle.includes('data-reauth="github"'), idle);
+        assert.ok(idle.includes('🔑 登录'), idle);
+        assert.strictEqual(reauthBadgeHTML('anthigravity').includes('🔑 登录'), false);
+        const pending = reauthBadgeHTML('antigravity');
+        assert.ok(pending.includes('class="status-badge sb-warn"'), pending);
+        assert.ok(pending.includes('href="https://accounts.google.com/x?state=1"'), pending);
+        assert.ok(pending.includes('等待授权'), pending);
+        assert.ok(pending.includes('rel="noopener noreferrer"'), pending);
+        // 非 OAuth tier 不出入口
+        assert.strictEqual(reauthBadgeHTML('zhipu'), '');
+        assert.strictEqual(reauthBadgeHTML('constructor'), '');
+
+        updateReauthStatus({ providers: { github: { state: 'pending', prompt: { provider: 'github', verification_url: 'https://github.com/login/device', user_code: 'ABCD-1234' } } } });
+        const dev = reauthBadgeHTML('copilot');
+        assert.ok(dev.includes('href="https://github.com/login/device"'), dev);
+        assert.ok(dev.includes('代码 ABCD-1234'), dev);
+
+        updateReauthStatus({ providers: { github: { state: 'failed', error: 'device flow <timeout>' } } });
+        const failed = reauthBadgeHTML('copilot');
+        assert.ok(failed.includes('data-reauth="github"'), failed);
+        assert.ok(failed.includes('登录失败 · 重试'), failed);
+        assert.ok(failed.includes('device flow &lt;timeout&gt;'), failed);   // 上游错误文案转义
+
+        updateReauthStatus({ providers: { github: { state: 'completed', completed_ago_seconds: '12' } } });
+        const done = reauthBadgeHTML('copilot');
+        assert.ok(done.includes('✓ 已登录'), done);
+        assert.ok(done.includes('12 秒前'), done);
+        updateReauthStatus({ providers: { github: { state: 'completed', completed_ago_seconds: '9999' } } });
+        assert.ok(reauthBadgeHTML('copilot').includes('🔑 登录'));
+
+        // 整行：入口落在路由区
+        const zone = _tierZoneHTML({ name: 'copilot' });
+        assert.ok(zone.includes('reauth-btn') && zone.includes('data-reauth="github"'), zone);
+
+        // 点击委托：data-reauth 节点 → triggerReauth(provider, btn)
+        const btn = {
+          disabled: false,
+          getAttribute: (name) => (name === 'data-reauth' ? 'google' : null),
+        };
+        let prevented = 0;
+        const click = listeners.click.find((fn) => fn.toString().includes('[data-reauth]'));
+        click({ target: { closest: (sel) => (sel === '[data-reauth]' ? btn : null) }, preventDefault: () => { prevented += 1; } });
+        click({ target: { closest: () => null }, preventDefault: () => { prevented += 1; } });
+        assert.deepStrictEqual(triggered, [['google', false]]);
+        assert.strictEqual(prevented, 1);
+        console.log('REAUTH_OK');
+        """
+        )
+    )
+    _run_node(tmp_path, "reauth_badge_harness.js", harness, "REAUTH_OK")

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -136,9 +137,11 @@ def start(
         server_cfg.host = host
         resolved.sources["server.host"] = "cli"
 
-    # 自动登录检查（配置无效时跳过）
+    # 自动登录检查（配置无效时跳过；stdin 非 TTY 的托管启动不弹浏览器 OAuth）
     if cfg is not None:
-        asyncio.run(_auto_login_if_needed(cfg_path, cfg=cfg))
+        asyncio.run(
+            _auto_login_if_needed(cfg_path, cfg=cfg, interactive=sys.stdin.isatty())
+        )
 
     # 打印启动品牌横幅与带 admin token 的 Dashboard 链接（仅控制台，不进日志）
     print_banner(console, host=server_cfg.host, port=server_cfg.port)
@@ -194,6 +197,27 @@ def _dashboard_host_rejected(shown: str, allowed_hosts: list[str]) -> bool:
     )
 
 
+def _dashboard_host_remote(shown: str) -> bool:
+    """打印的主机名是否意味着远程访问管理面（非 loopback，按 server.remote_admin 处置）.
+
+    与 SecurityMiddleware.is_remote_request 的 Host 判定同口径（对端 IP 打印时未知）：
+    绑定 IP 字面量的本机直连由中间件按本机地址放行，不在这里预警；只有主机名才意味着
+    远程（或反向代理）访问。
+    """
+    import ipaddress
+
+    from ..server import security
+
+    parsed = security.split_host(shown)
+    if parsed is None or security.is_loopback_host(parsed[0]):
+        return False
+    try:
+        ipaddress.ip_address(parsed[0])
+    except ValueError:
+        return True
+    return False
+
+
 def _print_dashboard_url(
     host: str, port: int, allowed_hosts: list[str] | None = None
 ) -> None:
@@ -220,6 +244,16 @@ def _print_dashboard_url(
             f"主机 {shown} 不在 server.allowed_hosts 中，Dashboard 与管理 API 会返回 403；"
             f"请执行 coding-proxy config set server.allowed_hosts '{value}' 后重启，"
             f"或经 SSH 隧道访问 http://127.0.0.1:{port}/dashboard",
+            style="yellow",
+            markup=False,
+            highlight=False,
+            soft_wrap=True,
+        )
+    elif _dashboard_host_remote(shown):
+        err_console.print(
+            f"主机 {shown} 不是 loopback：远程访问管理面默认禁用（server.remote_admin=deny，返回 403）；"
+            f"需要远程管理时执行 coding-proxy config set server.remote_admin token 后重启，"
+            f"并在浏览器打开上面带 #admin= 的链接；反向代理须保留原始 Host",
             style="yellow",
             markup=False,
             highlight=False,

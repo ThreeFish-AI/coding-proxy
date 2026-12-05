@@ -1332,7 +1332,7 @@ def test_dashboard_serves_vendor_status_reset_control():
         assert "resetVendorStatus(this)" in html
         # 处理器在位，且为无 body 的 POST（不触发重排序）
         assert "function resetVendorStatus(btn)" in html
-        assert "fetch('/api/reset', { method: 'POST' })" in html
+        assert "apiFetch('/api/reset', { method: 'POST' })" in html
         assert "_vendorResetInFlight" in html  # 防并发守卫
 
 
@@ -1387,6 +1387,35 @@ def test_bind_vendor_only_roundtrip():
         assert target["model"] is None
         assert client.delete("/api/session-vendor/s-vendor").status_code == 200
         assert client.delete("/api/session-vendor/s-vendor").status_code == 404
+
+
+def test_bind_rejects_passthrough_sessions():
+    """#327：会话只来自透传通道（antigravity / api）时 Model Bind 返回 4xx，不再 200 后静默不生效；
+    cc / pi 会话与无用量记录的新会话照旧可绑."""
+    with _bindable_app() as client:
+        vendor = _first_vendor_name(client)
+        categories = {
+            "s-ag": ["antigravity"],
+            "s-api": ["api"],
+            "s-mixed": ["antigravity", "cc"],
+            "s-pi": ["pi"],
+        }
+
+        async def _query(session_key: str) -> list[str]:
+            return categories.get(session_key, [])
+
+        client.app.state.token_logger.query_session_categories = _query  # type: ignore[attr-defined]
+        for key in ("s-ag", "s-api"):
+            resp = client.put(
+                "/api/session-vendor", json={"session_key": key, "vendors": [vendor]}
+            )
+            assert resp.status_code == 422, key
+            assert "passthrough" in resp.json()["error"]["message"]
+        for key in ("s-mixed", "s-pi", "s-new"):
+            resp = client.put(
+                "/api/session-vendor", json={"session_key": key, "vendors": [vendor]}
+            )
+            assert resp.status_code == 200, key
 
 
 def test_bind_model_only_uses_catalog_tiers():
