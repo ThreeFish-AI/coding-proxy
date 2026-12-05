@@ -78,6 +78,7 @@
 | `host` | str  | `"127.0.0.1"` | 监听地址 |
 | `port` | int  | `3392`        | 监听端口 |
 | `allowed_hosts` | list[str] | `[]` | 管理面（Dashboard / 非透传 `/api/*`）Host 白名单的额外条目；`127.0.0.1` / `localhost` / `::1` 恒允许，绑定 IP 的本机访问亦放行。bootstrap 字段，经 `coding-proxy config set` 修改后需重启 |
+| `remote_admin` | `"deny"` \| `"token"` | `"deny"` | 远程（请求 Host 或连接对端非 loopback / 本机 IP，含反向代理）访问管理面的策略：`deny` 一律 403，`0.0.0.0` 部署只暴露代理接口；`token` 要求非透传 `/api/*` 带有效 `X-Coding-Proxy-Admin`。本机访问不受影响。bootstrap 字段，经 `coding-proxy config set` 修改后需重启 |
 
 ### 3.2 DatabaseConfig
 

@@ -42,17 +42,18 @@
 | `test_model_mapper.py`     | 精确匹配、正则匹配、Glob 匹配、默认回退、空规则集                      |
 | `test_tier.py`             | VendorTier 可执行判断、成功/失败记录、终端判定、三层门控、RL deadline  |
 | `test_router_chain.py`     | N-tier 链式路由（2/3/4-tier 降级、CB/QG 跳过、流式/非流式、连接异常）  |
-| `test_router_executor.py`  | _RouteExecutor 门控逻辑、能力匹配、兼容性决策、语义拒绝                |
+| `test_router_executor.py`  | _RouteExecutor 门控逻辑、能力匹配、兼容性决策、语义拒绝；UsageRecorder 用量构建 / 定价日志 / evidence 记录 |
 | `test_error_classifier.py` | 请求能力画像提取、语义拒绝判定、错误 payload 解析                      |
 | `test_rate_limit.py`       | Rate limit header 解析、deadline 计算、cap error 检测                  |
 | `test_retry.py`            | RetryConfig 参数、delay 计算、可重试异常判定                           |
-| `test_usage_recorder.py`   | UsageRecorder 用量构建、定价日志、evidence 记录                        |
 
 ### 2.3 配置（config）
 
 | 测试文件                  | 覆盖范围                                                                   |
 | ------------------------- | -------------------------------------------------------------------------- |
 | `test_config_store.py`    | config.db 0600 创建、事务与 revision、409 冲突、损坏/占用错误分类、隔离守卫 |
+| `test_config_history.py`  | 变更历史落库 / 裁剪 / 密钥只记路径、回到此版与撤销两种回滚、在线生效 |
+| `test_runtime_write_through.py` | Overview 拖拽排序 / 并行度调整写穿 config.db 且不换代 |
 | `test_config_secrets.py`  | 密钥三态、Fernet 加解密、key_check canary、主密钥不匹配                    |
 | `test_config_normalize.py`| `$tmpl` 归一化、最小化覆盖、vendors 存储结构                                |
 | `test_config_loader.py`   | 旧 YAML 搜索优先级、环境变量展开、缺失文件处理、vendors 格式解析（导入基准）|
@@ -111,7 +112,9 @@
 | `test_generations.py`        | GenerationManager 单元测试：build/activate/swap、bootstrap pin、degraded 启动回退、排空与关停 |
 | `test_generations_app.py`    | 真实 app/store 下的 PUT 热切换、流式跨切换、会话绑定迁移、真实 uvicorn |
 | `test_generations_cli.py`    | CLI `start` 与 GenerationManager 接线、Dashboard URL 提示、degraded 启动 |
-| `test_security_middleware.py`| L1 跨站请求拒绝 / L2 管理面 Host 白名单 / 响应安全头加固 |
+| `test_google_login.py`    | Google OAuth 回调等待（asyncio + 超时）不阻塞事件循环、state 校验、错误参数 |
+| `test_dashboard_sessions_render.py` | Sessions 页对 cc / antigravity / pi 会话的第二行与 Model Bind 列渲染 |
+| `test_security_middleware.py` | L1 跨站请求拒绝 / L2 管理面 Host 白名单 / L3 远程管理面策略（remote_admin deny / token）/ 响应安全头加固 |
 | `test_dashboard_config_tab.py`| Config 页 HTML 接线、CSP/XSS 静态检查与 config.js Node harness（含保存后果清单与字段差异纯函数、保存栏结果态与关闭、行级移除撤销） |
 | `test_dashboard_subscription_card.py`| 订阅状态卡片 HTML 接线、XSS 静态检查、归并键一致性、单行 CSS 约束静态断言、合并渲染与拖拽状态机 Node harness（三类行 / 行序 / 用量格语法与分组排序 / 档位去重 / 并发守卫 / 列表外松开 / 多指 / 键盘调整 / 焦点保持 / 迟到快照 / 失败回滚 / 重绘保留滚动位置） |
 | `test_dashboard_charts.py`| 图表空态与堆叠填充：canvas 恒留在 DOM 中，无数据与有数据之间反复刷新不抛错，四张图的空态进出与实例引用清理（静态检查 + Node harness） |

@@ -28,6 +28,14 @@
 | I-016 | Overview 分布卡图形区下限 250px 高过 3 行订阅卡，订阅卡底部留白 81px（下限改为 180px，两卡等高） | ✅ 已完成 | 2026-11-28 | [详情](#I-016) |
 | I-017 | Antigravity 透传会话在 Sessions 页 Title 列恒为「–」（gateway 只旁路记账、从不写标题，改为从首个 user 回合的 `<USER_REQUEST>` 内文成题） | ✅ 已完成 | 2026-12-03 | [详情](#I-017) |
 | I-018 | Model Bind 绑定会话在绑定模型的 vendor 故障时不回退（429 直接透出、熔断时 400）；改为归属 vendor 优先、按订阅状态顺序回退到其他 vendor 的同档模型 | ✅ 已完成 | 2026-12-04 | [详情](#I-018) |
+| I-019 | 启动自动登录只读 legacy flat 字段，vendors 列表格式下永不触发；托管启动（非 TTY）不再弹浏览器 OAuth | ✅ 已完成 | 2026-12-05 | [详情](#I-019) |
+| I-020 | Google reauth 回调等待在事件循环内同步阻塞（POST /api/reauth/google 可致整个代理卡死）；改 asyncio 回调服务器 + 超时，授权链接 / 设备码回传 Dashboard 与 CLI | ✅ 已完成 | 2026-12-05 | [详情](#I-020) |
+| I-021 | tokens.json 非原子写且 CLI 与 server 持有过期快照互相覆盖；写前重读合并 + 0600 临时文件 os.replace | ✅ 已完成 | 2026-12-05 | [详情](#I-021) |
+| I-022 | Overview 拖拽排序 / 并行度内联编辑仅内存态重启即丢；运行时调整写穿 config.db 的 tiers / vendors（不换代） | ✅ 已完成 | 2026-12-05 | [详情](#I-022) |
+| I-023 | 配置连续误操作无法回滚；config.db schema v2 新增 config_history，变更历史 + 回到此版 / 撤销一键回滚 | ✅ 已完成 | 2026-12-05 | [详情](#I-023) |
+| I-024 | 非 loopback 部署管理面只有本地 admin token；server.remote_admin=deny/token 按远程判定管控 Dashboard 与管理 API | ✅ 已完成 | 2026-12-05 | [详情](#I-024) |
+| I-025 | 发布手册仍按已删除的 promote.yml 编写，另有 4 处断链 / 断锚；按现行单一流水线重写 | ✅ 已完成 | 2026-12-05 | [详情](#I-025) |
+| I-026 | 订阅状态面板 Claude 被动采集真机回访（部署后回访）；v0.6.17 实测三家在位，Claude 行按预期等待首个订阅请求 | ✅ 已完成 | 2026-12-05 | [详情](#I-026) |
 
 ---
 
@@ -54,7 +62,7 @@
 
 **Follow-up Issues**
 
-#282 auto-login 读 legacy 字段失效 · #283 Google reauth 阻塞事件循环 · #284 tokens.json 非原子写/丢更新 · #285 Overview 运行时调整不持久化 · #286 配置修订历史与回滚 · #287 非 loopback 管理面强鉴权
+#282 auto-login 读 legacy 字段失效 · #283 Google reauth 阻塞事件循环 · #284 tokens.json 非原子写/丢更新 · #285 Overview 运行时调整不持久化 · #286 配置修订历史与回滚 · #287 非 loopback 管理面强鉴权 —— 六项已于 v0.6.19 全部收口（I-019 ~ I-024）。
 
 **同类问题影响**
 
@@ -645,6 +653,11 @@ Sessions 页的 Title 列与展开详情对 Antigravity 会话恒显示「–」
 
 标题取的是首条用户请求原文（本机首回合中位数约 211 字符），不是摘要，152px 列宽下靠悬停看全文。拿不到标题的形态：sub-agent 轨迹（无壳）、上下文压缩后才被 proxy 看到的长会话（首条 user 文本以 `<COMPACTED_HISTORY>` 开头）、首回合只有图片；这些靠 DEBUG 原因码取证后再扩规则（#329）。升级前已存在的未压缩会话续聊一轮即自动补写。`scripts/backfill_session_titles.py` 只读 CC 转录，不能用来回填 antigravity 会话。客户端自带的会话标题（`Conversation ID: <uuid>, Title: <title>`）只采证不采用（#326）。gateway 对 executor 私有函数的依赖待抽模块解除（#328）；Sessions 页对非 cc 会话的渲染缺陷见 #327。
 
+**复盘（2026-12-05，#326 ~ #330 收口）**
+
+- 派生 Issue 的处置：#328 纯文本推导抽成 [`routing/session_title.py`](../../src/coding/proxy/routing/session_title.py)（gateway 只依赖它）；#329 用客户端二进制静态取证 + 本机 transcripts 实测扩规则——压缩块内 `<INITIAL_USER_REQUEST>`（`buildCompactedHistory` 模板确认存在）内文是壳时成题，sub-agent 派发消息模板（`The following is a <SYSTEM_MESSAGE>…` + `[Message] timestamp=… sender=<uuid> priority=… content=`）精确命中时任务正文成题，并收紧三处会出垃圾标题的形态（壳内压缩块 / 裸文本在前再接壳 / 同 part 两个壳）；#326 证伪关闭：`Conversation ID: %s, Title: %s` 只被 `conversationDetailsFromScopeItem`（描述**被引用的其它会话**）引用，自我标识行恒为无 Title 形态，`client_title` 采证移除，会话身份只认无 `Title` 后缀的行；#327 Sessions 页按客户端类别渲染第二行、透传会话 Model Bind 占位 + 后端 422；#330 修复已随 v0.6.14+ 发布，正式代理 v0.6.17 自升级以来只有控制面调用（listExperiments / fetchAvailableModels），`generate_content` 零样本，新会话点亮待用户下次使用 Antigravity 时按 I-017 回访清单核对（DEBUG 行现带 `request_type`）。
+- 教训：「线索」不等于「证据」——二进制里的格式串属于哪条代码路径，用 pclntab 函数名表定位引用点（ADRP+ADD 扫描）才能判断它是否在 wire 的自我标识行上；同理客户端本地 transcripts 是 cheapest 的 wire 形态样本，比等真机流量快一个量级。
+
 ---
 
 <a id="I-018"></a>
@@ -671,3 +684,169 @@ Sessions 页的 Title 列与展开详情对 Antigravity 会话恒显示「–」
 GLM 故障时流量会落到 Claude 订阅，成本与额度外溢是预期行为，靠 INFO 日志与 Sessions 页 Models / Vendors 列观察。CC 的辅助调用（如 haiku 标题探测）同样被改写为绑定模型，回退时随绑定档位走。anthropic→zhipu 方向没有 `VENDOR_TRANSITIONS` 通道（存量问题）：回退后再回 zhipu，历史里的 thinking signature 可能被上游 400，随后落回 anthropic，多一次往返。需要「只用该模型、宁可报错」的严格绑定时，目前没有开关（YAGNI，待有明确需求再加）。默认配置下 zhipu 的 opus 档指向 `glm-5.2`，GLM-5.4 要对应 Opus 必须先在 `model_mapping` 里把该档目标改为 `glm-5.4`，否则档位查不到，回退 tier 收到客户端原模型。
 
 ---
+
+---
+
+<a id="I-019"></a>
+## I-019：启动自动登录只读 legacy flat 字段，vendors 列表格式下永不触发；托管启动（非 TTY）不再弹浏览器 OAuth
+
+**问题描述**
+
+`coding-proxy start` 的自动登录（`cli/auth_commands.py::auto_login_if_needed`）只看 `cfg.copilot.enabled` / `cfg.antigravity.enabled`，YAML → Dashboard Config 迁移后配置以 `vendors[]` 列表为准，legacy 字段恒为默认值（enabled=False），启动自动登录从不触发（#282）。另外托管启动（systemd / launchd / 容器，stdin 非 TTY）没有人能完成浏览器授权，GitHub device flow 轮询最长会阻塞启动 5 分钟。
+
+**表因根因**
+
+表因：迁移期为了「零行为变化门禁」保留了读 legacy 字段的旧路径，follow-up 没有跟上。根因：同一语义（启用的 OAuth vendor）有两个读取口径（legacy 字段 / vendors 列表），没有以 schema 校验器迁移后的 `vendors` 为单一事实源；登录流程默认假设「本机有人在看浏览器」。
+
+**处理方式**
+
+`_enabled_vendor(cfg, type)` 按 `vendors[]` 中启用且未显式配置密钥字段（`github_token` / `refresh_token`）的条目判定，client_id / secret 优先取 vendor 条目、回退 `auth` 段；legacy YAML 经校验器迁入 vendors，两种格式同一口径。`auto_login_if_needed(..., interactive=True)`：`start` 传 `interactive=sys.stdin.isatty()`，非 TTY 整体跳过（不构造 provider、不读写 store）。用例见 `tests/test_auto_login.py`。
+
+**后续防范**
+
+新增 vendor 级能力时只从 `ProxyConfig.vendors` 读，不要再碰 legacy flat 字段；任何会等待人交互的启动路径都要有「无人值守」退路。
+
+---
+
+<a id="I-020"></a>
+## I-020：Google reauth 回调等待在事件循环内同步阻塞（POST /api/reauth/google 可致整个代理卡死）
+
+**问题描述**
+
+`GoogleOAuthProvider.login` 用 stdlib `HTTPServer.handle_request()` 在 `async` handler 里同步等回调（最多 2 分钟 × 120 次），`POST /api/reauth/google` 一次请求即可让整个代理的事件循环挂起——期间所有转发、Dashboard、健康检查都停摆（#283）。同时授权链接只打印在服务进程所在主机的终端 / 浏览器，远程触发 reauth 的人看不到要做什么。
+
+**表因根因**
+
+表因：把为 CLI 写的同步登录流程原样接进了 async 协调器。根因：登录流程没有把「等待用户」与「等待回调」分开——前者需要把引导信息回传给触发方，后者必须异步且有超时。
+
+**处理方式**
+
+回调等待改为 `asyncio.start_server`（loopback 随机端口）+ `asyncio.wait_for(done.wait(), timeout)`，请求读取带 `_MAX_REQUEST_BYTES` / `_MAX_REQUEST_SECONDS` 上限，不再阻塞其他协程；state 校验、`error` 参数、超时语义不变。provider 的 `login(on_prompt=..., open_browser=...)` 在打开浏览器前回传 `LoginPrompt`（Google：授权链接；GitHub：验证页 + 设备码），`RuntimeReauthCoordinator.get_status()` 进行中带 `prompt`，`GET /api/reauth/status` 原样返回；`coding-proxy auth reauth` 轮询状态并打印链接 / 代码直至成功或失败（`--wait`）；Overview 的 copilot / antigravity 行加「🔑 登录」入口与「等待授权」胶囊（事件委托 `data-reauth`，不写内联 onclick）。用例见 `tests/test_google_login.py`、`tests/test_runtime_reauth.py`、`tests/test_dashboard_subscription_card.py::test_reauth_badge_states_and_delegated_click`。
+
+**后续防范**
+
+async 路径里出现任何 `handle_request()` / `time.sleep()` / 阻塞 socket 调用一律视为缺陷；交互式流程一律提供 `on_prompt` 回传，不要依赖进程所在主机的终端或浏览器。
+
+---
+
+<a id="I-021"></a>
+## I-021：tokens.json 非原子写且 CLI 与 server 持有过期快照互相覆盖
+
+**问题描述**
+
+`TokenStoreManager.save()` 先按 umask 建文件再 `chmod 0600`（存在宽权限窗口），且 server 在 `create_app` 时 `load()` 一次后不再重读：CLI `auth login` 写入的新 token 会被 server 后续 reauth 写回的旧快照覆盖（#284）。
+
+**表因根因**
+
+表因：`set()` 把整份内存快照写盘。根因：文件有两个写入方（CLI 进程 / server 进程），内存快照被当作事实源。
+
+**处理方式**
+
+`set` / `remove` 先 `_read_disk()` 再只改本 provider（其他 provider 以磁盘最新值为准，磁盘上已被登出的 provider 不写回），落盘复用 `config/home.write_private_atomic`（同目录 0600 临时文件 + `os.replace`，失败清理临时文件）。用例见 `tests/test_auto_login.py`（合并、删除、0600 + 原子替换）。
+
+**后续防范**
+
+多进程共享的文件一律「写前重读 + 单键修改 + 原子替换」；后续若把 tokens.json 并入 config.db 的 secret 表，沿用同一 vault 机制即可。
+
+---
+
+<a id="I-022"></a>
+## I-022：Overview 拖拽排序 / 并行度内联编辑仅内存态，重启即丢
+
+**问题描述**
+
+`/api/tier-order` 拖拽、`/api/concurrency` 内联编辑只改内存，Config 页 Tiers 只能靠「使用运行中顺序」按钮手工对齐（#285）。
+
+**表因根因**
+
+表因：两个入口诞生于 config.db 之前。根因：运行时调整与配置存储没有写穿关系，两个事实源靠人同步。
+
+**处理方式**
+
+新增 `server/runtime_config.py`：`persist_tier_order` / `persist_concurrency` 用 `ConfigService.apply_changes` 把值写进 `tiers` / `vendors.<type>.concurrency.models`，**不走** `PUT /api/config` 的 preflight → activate（热切换会重置熔断 / 限流 / 配额运行态，违背拖拽排序「保留当日用量」的契约）；写后把 revision 记入 `running_revisions`、运行中的 `ProxyConfig.tiers` 对齐存储物化值（Config 页无「尚未生效」提示，无实质变化的保存被 `_up_to_date` 识别不换代）。顺序：先校验（与 `router.reorder_tiers` 同款）→ 远程 `token` 模式校验 admin → 写穿 → 运行时重排；不可写部署（legacy 只读 / config.db 未初始化）退回只改内存，响应 `persisted=false` + `persist_error`，前端控制台提示。`POST /api/reset` 带 vendors 同样写穿。用例见 `tests/test_runtime_write_through.py`。
+
+**后续防范**
+
+新增运行时调整入口时先问「重启后要不要保留」：要就写穿且不换代（本模式），不要就明说只改内存。
+
+---
+
+<a id="I-023"></a>
+## I-023：配置连续误操作无法回滚；config.db schema v2 新增 config_history
+
+**问题描述**
+
+config.db 只有最新态 + per-section Reset，连续误操作无法回到任意历史版本（#286）。
+
+**表因根因**
+
+表因：没有变更历史。根因：存储层只有「当前覆盖」一个时间维度。
+
+**处理方式**
+
+`config.db` schema v1 → v2：新增 `config_history(id, at, actor, sections, secret_paths, snapshot)`，`StoreTxn.record_history` 与业务写入同事务（写入失败历史也不落），超过 `MAX_HISTORY=50` 在同一事务裁掉最旧行；快照只含 `config_section` 的非密钥覆盖值，密钥只记路径（`data 内只含 SecretRef 引用不含密文`）。`ConfigService.history / history_entry / rollback_payload`：`mode=after`（回到该条目之后的配置）/ `mode=before`（撤销该条目——更旧一条的快照，没有则恢复默认），只还原可编辑 section，当前有覆盖而目标没有的 section 一并 reset，bootstrap 与密钥不回滚。HTTP：`GET /api/config/history`、`GET /api/config/history/{id}?mode=`（当前 → 目标差异）、`POST /api/config/history/{id}/rollback[?mode=]`（与 PUT 同一提交 + 热切换链路，actor 记 `rollback:<mode>#<id>`）；Config → System › History 页签。旧 v1 文件首次写入时自动建表。用例见 `tests/test_config_history.py`。
+
+**后续防范**
+
+命名上刻意用 `history` 而非 issue 建议的 `config_revisions`：`revision` 在本仓库已是 per-section 乐观并发计数器，复用会混淆。
+
+---
+
+<a id="I-024"></a>
+## I-024：非 loopback 部署的管理面只有本地 admin token；server.remote_admin 按远程判定管控
+
+**问题描述**
+
+admin token 只保护 `/api/config*`，前提是 loopback 部署；`host=0.0.0.0` + 反向代理时 `/api/status`、`/api/reset`、`/api/tier-order` 等管理面对远程完全敞开（#287）。
+
+**表因根因**
+
+表因：I-001 的 admin token 只覆盖配置写接口。根因：安全模型没有「远程」这一维度——L1 跨站、L2 Host 白名单解决的是浏览器侧威胁，不是「谁能从网络上管理我」。
+
+**处理方式**
+
+`security.py` 新增 L3：`is_remote_request` = 请求 Host 或连接对端 IP 任一不是 loopback / 本机 IP（同机反代：Host 公网名 + 对端 127.0.0.1 仍判远程；本机经 LAN IP 直连算本机；反代改写 Host 为 loopback 的部署无法区分，文档要求保留原始 Host）。`server.remote_admin`（bootstrap，CLI 改后重启）：`deny`（默认）管理面远程一律 403，只暴露代理接口；`token` 远程非透传 `/api/*` 须带有效 `X-Coding-Proxy-Admin`，Dashboard 页面 / 静态资源照常可达，前端统一 `apiFetch` 附带 `#admin=` 片段带入的 token（与 Config 页共用 localStorage 键）。本机访问行为不变。启动横幅对非 loopback 主机名提示远程策略。用例见 `tests/test_security_middleware.py`（L3 五例）、`tests/test_generations_cli.py`。
+
+**后续防范**
+
+新增管理面路径默认落在 `requires_host_check` 范围内即自动受 L3 约束；不要为了方便给某条 `/api/*` 开「免 token」口子。
+
+---
+
+<a id="I-025"></a>
+## I-025：发布手册仍按已删除的 promote.yml 编写，另有 4 处断链 / 断锚
+
+**问题描述**
+
+`docs/ops/ci-cd.md` 通篇按「release.yml + promote.yml 双流水线」描述，而 `promote.yml` 已删除；按其「创建 Release 时不标记 prerelease 以直达生产 PyPI」操作会得到一个不发布任何产物的 Release（#311）。另有 `framework.md` / `design-patterns.md` / `routing.md` / `testing.md` 四处断链。
+
+**表因根因**
+
+表因：流水线重构后手册没有跟上。根因：文档没有随 YAML 变更的校验手段（链接与流程都靠人记）。
+
+**处理方式**
+
+按现行 `release.yml` 重写手册（三阶段：build 矩阵 → TestPyPI 无审批 → `pypi` environment 人工审批后自动提升为 stable / Latest 并发布； prerelease 是前提、热修复同路径、wait timer 调整而非绕过）；修 4 处断链（pricing 路径、`design-patterns.md#composite` 与 `vendors.md#vendor-classification` 补显式锚点、不存在的 `test_usage_recorder.py` 并入 `test_router_executor.py` 行）。全仓 Markdown 相对链接 + 锚点脚本核对 0 断链。
+
+**后续防范**
+
+改 `.github/workflows/*` 时同步核对 `docs/ops/ci-cd.md`；提交前跑一遍链接 / 锚点核对脚本。
+
+---
+
+<a id="I-026"></a>
+## I-026：订阅状态面板 Claude 被动采集真机回访（#300）
+
+**问题描述**
+
+Overview「订阅状态」卡片的 Claude Code 行走 unified ratelimit 响应头被动采集，需正式代理承载真实 CC 订阅流量后点亮（#300）。
+
+**回访结论（2026-12-05，正式代理 v0.6.17）**
+
+- 三家行齐全；GLM 行真实数据（Max 档：5h 48%、周 27%）；Antigravity 行真实数据（Gemini weekly / Claude+GPT 窗口，含 exhausted 标记），无 #304 的「未启用」回归；
+- Claude 行自 15:52 重启以来无 anthropic 订阅流量（usage_log 核对），正确显示「等待首个请求（被动采集）」；v0.6.3 已实测点亮，此后 `subscription_status.py` 只有窗口字段与 Antigravity 回退两处改动，被动链路未变；
+- Claude 档位展示需服务端接管 OAuth（B 路线），本期未实施，见 [subscription-status.md](../arch/subscription-status.md)「已知边界」。
+
+**后续防范**
+
+被动采集类指标的真机验证要在「重启后且有真实流量」的窗口内做，否则只能验证到空态。

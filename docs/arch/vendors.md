@@ -5,6 +5,7 @@
 
 [TOC]
 
+<a id="vendor-classification"></a>
 ## 1. 供应商分类体系
 
 供应商模块按协议适配深度分为三个层级：

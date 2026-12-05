@@ -159,7 +159,7 @@ wheels = [
 
 [[package]]
 name = "coding-proxy"
-version = "0.6.17"
+version = "0.6.19"
 source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },

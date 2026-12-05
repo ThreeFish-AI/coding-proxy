@@ -274,6 +274,7 @@ coding-proxy 本身即是一个代理服务：
 
 ---
 
+<a id="composite"></a>
 ## 3.6 Composite（组合模式）— VendorTier
 
 > **经典出处**：GoF《Design Patterns》<sup>[[1]](#ref1)</sup> — 将对象组合成树形结构以表示"部分-整体"的层次结构。

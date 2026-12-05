@@ -269,7 +269,7 @@ antigravity_gateway:
   base_url: "https://daily-cloudcode-pa.googleapis.com"  # 上游随版本漂移过，可覆写
 ```
 
-**会话标题**：Sessions 页的 Title 列取该会话首条用户请求 `<USER_REQUEST>` 壳内的原文，与 CC 会话同为用户首轮原文（空白折叠、上限 600 字，共用 `session_policies.title_exempt_prefixes` 豁免）。壳外的客户端注入内容（本地时间、模式与权限策略）不成题；sub-agent 父 prompt、上下文压缩摘要等无壳文本也不成题，这类会话保持「–」。升级前已存在的会话在续聊时自动补写，已做过上下文压缩的除外。
+**会话标题**：Sessions 页的 Title 列取该会话首条用户请求 `<USER_REQUEST>` 壳内的原文，与 CC 会话同为用户首轮原文（空白折叠、上限 600 字，共用 `session_policies.title_exempt_prefixes` 豁免）。壳外的客户端注入内容（本地时间、模式与权限策略）不成题。三种已确认的形态也能成题：上下文压缩后才被代理看到的长会话，压缩块里保留了 `<INITIAL_USER_REQUEST>` 且其内文是壳时取壳内文；桌面版 sub-agent 轨迹的首条是父 agent 派发的任务正文（`<SYSTEM_MESSAGE>` 的 `[Message] … sender=<父会话> content=` 模板精确命中时）。其余无壳文本（系统提醒、未知 XML 块）不成题，这类会话保持「–」，代理以 DEBUG 记录原因码与 `requestType`。客户端自己生成的短标题不在 wire 上（`Conversation ID: …, Title: …` 只用于描述被引用的其它会话），代理不采。升级前已存在的会话在续聊时自动补写。
 
 **接入（Antigravity 侧，按需选择）**：
 

@@ -167,7 +167,7 @@ graph TD
 | **server**    | [`server/`](../src/coding/proxy/server/)       | FastAPI 应用工厂与生命周期管理（app/factory/routes/normalizer/responses/dashboard）                                                                   |                                        |
 | **streaming** | [`streaming/`](../src/coding/proxy/streaming/) | Anthropic 兼容流式处理（[`anthropic_compat.py`](../src/coding/proxy/streaming/anthropic_compat.py)）                                                  |                                        |
 | **cli**       | [`cli/`](../src/coding/proxy/cli/)             | Typer 命令行入口（start/status/usage/reset/auth）+ Banner 显示                                                                                        |                                        |
-| **pricing**   | [`pricing.py`](../src/coding/pricing.py)       | 定价表（`PricingTable`）：按 (vendor, model) 查询单价并计算费用                                                                                       |                                        |
+| **pricing**   | [`pricing.py`](../src/coding/proxy/pricing.py)       | 定价表（`PricingTable`）：按 (vendor, model) 查询单价并计算费用                                                                                       |                                        |
 
 ---
 
@@ -395,6 +395,8 @@ flowchart TD
 | [`routes.py`](../src/coding/proxy/server/routes.py)                         | 路由端点按职责分组注册                                    |
 | [`responses.py`](../src/coding/proxy/server/responses.py)                   | 响应辅助工具（JSON error / stream error 构建）            |
 | [`dashboard.py`](../src/coding/proxy/server/dashboard.py)                   | 状态面板（Web Dashboard）                                 |
+| [`runtime_config.py`](../src/coding/proxy/server/runtime_config.py)         | 运行时调整（优先级 / 并行度）写穿 config.db，不换代        |
+| [`security.py`](../src/coding/proxy/server/security.py)                     | 跨站拒绝 / Host 白名单 / 远程管理面策略 / 响应加固         |
 
 **API 端点清单**：
 
@@ -410,6 +412,11 @@ flowchart TD
 | `/api/copilot/models`       | GET      | copilot | Copilot 可见模型列表探测                     |
 | `/api/reauth/status`        | GET      | reauth  | 运行时重认证状态查询                         |
 | `/api/reauth/{provider}`    | POST     | reauth  | 手动触发指定 provider 重认证                 |
+| `/api/tier-order`           | PUT      | admin   | 替换链路顺序（写穿 `tiers`）                 |
+| `/api/concurrency`          | PUT      | admin   | 调整模型并行度（写穿 `vendors`）             |
+| `/api/session-vendor`       | GET/PUT/DELETE | admin | Session 级 vendor / Model Bind 绑定    |
+| `/api/config`               | GET/PUT  | config  | 配置视图与保存（admin token）                |
+| `/api/config/history`       | GET      | config  | 变更历史（`/{id}` 预览、`/{id}/rollback` 回滚） |
 
 ### 4.6 streaming/ — 流式处理
 
