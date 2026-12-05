@@ -2,6 +2,13 @@
 
 本文件基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 规范维护，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.6.18](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.18) - 2026-12-08
+
+> 本版主轴：Models 页按 vendor 拆成子页签，每个 vendor 一张独立定价表；Dashboard 全局的 vendor 展示名统一首字母大写。
+
+- feat(dashboard): **Models 页按 vendor 拆分子页签**：Anthropic / Zhipu / Kimi … 各占一个子页签、一张只列本 vendor 定价行的表（与全局同一份数组，走 `listBlock` 过滤视图原位回填，保留真实下标）；子页签顺序 = Vendors 页顺序（tiers enum）在前、其余按出现顺序，一行都没有时退回全部 vendor 类型；「添加」的新行默认归当前 vendor；「隐藏已下线」开关跨页签共用，但计数按当前 vendor；子页签带按 vendor 计的 dirty / error 圆点；URL 为 `section=models.<vendor>`，`focusError` 对 `pricing.<idx>` 先切到该行 vendor 的子页签再展开（被「隐藏已下线」遮住的出错行先恢复显示）；保存栏范围点名到 `Models › Zhipu`；
+- style(dashboard): **vendor 展示名全局首字母大写**：Config 页 `prettyName` 下沉到纯函数区并覆盖所有可见文案——定价表 Vendor 列、Model Mapping 的 Vendor Scope 列与说明、Title Bindings 的 Vendor 列、vendor 枚举下拉选项（`tiers` / `*.vendors` / `*.tiers`）、Tiers 的 In chain aria-label、保存栏范围、确认框与撤销文案、差异清单分组名、保存后果清单（熔断 / 限流 / 配额 / 移除 vendor）；Overview 的 `vendorShortName` 统一出口：Model Calling 行与并行度编辑 aria-label / 播报、无订阅对应的 tier 行名与拖拽 aria-label、路由状态 tooltip、图表与 Sessions 的 `cc | Zhipu` / `pi | Zhipu` / `api | Anthropic` 标签（api 系仍去 `-native` 后缀）。品牌有自己的大小写时以品牌为准（`OpenAI` / `MiniMax`，Config 页 `BRAND_NAME` 与 Overview 同名表两处同步）；配置键、`data-vendor`、URL 段、复制用键与保存载荷仍为原字面量；注册表文案「仅 openai 生效」同步改为 OpenAI；
+
 ## [v0.6.17](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.17) - 2026-12-08
 
 > 本版主轴：修复 Models 页「隐藏已下线」视图下「下线」落错行；热切换不再重置 Dashboard 拖拽调整的 Vendors 优先级；旧 generation 强制关闭时的 `ReadError` 日志可读性；README Quick Start 补齐 PI 接入。
