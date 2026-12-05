@@ -274,31 +274,35 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
          宽度 ≥ 大写表头实测宽 + 左右 padding，并容纳典型内容；超长内容省略号 + tooltip；
          Model Bind / Client 前移到 Last Active 之后（醒目位），
          合计 1092px：小屏浏览器无需横向滚动即可完整显示 11 列） */
-      --s-session: 110px;
-      --s-title: 96px;
-      --s-time: 110px;
-      --s-req: 94px;
-      --s-tok: 80px;
-      --s-models: 104px;
-      --s-vendors: 90px;
-      --s-latency: 88px;
-      --s-bind: 108px;
-      --s-client: 88px;
-      --s-success: 124px;  /* 「100%」+ 56px 进度条不可压缩，再窄进度条会探出列外触发横向滚动 */
-      /* 表格固定列宽 token（Sessions 与 Config 共用：同一属性同一宽度；
-         宽度 ≥ 大写表头实测宽 + 左右 padding，并容纳典型内容；超长内容省略号 + tooltip） */
-      --col-order: 88px;
-      --col-vendor: 120px;
-      --col-name: 160px;
-      --col-model: 240px;
-      --col-pattern: 240px;
-      --col-target: 200px;
-      --col-list: 200px;
-      --col-state: 128px;
-      --col-currency: 104px;
-      --col-price: 96px;
-      --col-bool: 88px;
-      --col-actions: 128px;
+      /* 表格列宽 token：`--s-*` / `--col-*` 是「理想宽度」（容纳典型内容），`-*-min` 是收缩下限
+         （大写 + letter-spacing 表头的浏览器实测宽，含左右 padding；Success 列须容纳「100%」+ 56px
+         进度条，该单元格 overflow visible，再窄会探出列外触发横向滚动）。
+         表格放不下时各列按理想宽度的比例收缩到下限，放得下时余量归填充列：
+         表格宽度始终等于容器宽度，只有容器窄于 Σ下限 才出现横向滚动（规范见用户级 AGENTS.md「UI Table Design Norms」） */
+      --s-session: 110px;      --s-session-min: 98px;
+      --s-title: 96px;         --s-title-min: 61px;
+      --s-time: 110px;         --s-time-min: 109px;
+      --s-req: 94px;           --s-req-min: 94px;
+      --s-tok: 80px;           --s-tok-min: 76px;
+      --s-models: 104px;       --s-models-min: 79px;
+      --s-vendors: 90px;       --s-vendors-min: 87px;
+      --s-latency: 88px;       --s-latency-min: 87px;
+      --s-bind: 108px;         --s-bind-min: 104px;
+      --s-client: 88px;        --s-client-min: 71px;
+      --s-success: 124px;      --s-success-min: 124px;
+      /* Config 页表格（同一属性与 Sessions 同宽） */
+      --col-order: 88px;       --col-order-min: 81px;
+      --col-vendor: 120px;     --col-vendor-min: 114px;
+      --col-name: 160px;       --col-name-min: 58px;
+      --col-model: 240px;      --col-model-min: 66px;
+      --col-pattern: 240px;    --col-pattern-min: 79px;
+      --col-target: 200px;     --col-target-min: 71px;
+      --col-list: 200px;       --col-list-min: 121px;
+      --col-state: 128px;      --col-state-min: 80px;
+      --col-currency: 104px;   --col-currency-min: 91px;
+      --col-price: 96px;       --col-price-min: 81px;
+      --col-bool: 88px;        --col-bool-min: 79px;
+      --col-actions: 128px;    --col-actions-min: 112px;
     }
     @keyframes fadeInUp {
       from { opacity: 0; transform: translateY(10px); }
@@ -773,7 +777,8 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
     /* ── Sessions Panel ── */
     .sessions-card { grid-column: 1 / -1; animation-delay: .1s; }
     .session-table-wrap { overflow-x: auto; }
-    .session-table { min-width: max-content; }
+    /* 列宽在 colgroup 内按 token 计算（理想宽度 → 按比例收缩 → 下限），表格不设 min-width:
+       只有 Σ下限 > 容器宽度时才出现横向滚动 */
     .session-table th { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .session-table { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; }
     .session-table th {
@@ -1247,17 +1252,19 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
     <div class="session-table-wrap" id="sessions-table-wrap">
       <table class="session-table">
         <colgroup>
-          <col style="width:var(--s-session)">
-          <col style="width:var(--s-title)">
-          <col style="width:var(--s-time)">
-          <col style="width:var(--s-bind)">
-          <col style="width:var(--s-client)">
-          <col style="width:var(--s-req)">
-          <col style="width:var(--s-tok)">
-          <col style="width:var(--s-models)">
-          <col style="width:var(--s-vendors)">
-          <col style="width:var(--s-latency)">
-          <col style="width:var(--s-success)">
+          <!-- 列宽：data-cap 理想宽度 / data-min 下限（与 :root token 同值），由 ConfigTab.fitColumns 按容器宽度拟合；
+               style.width 为无 JS 时的回退 -->
+          <col data-cap="110" data-min="98" style="width:var(--s-session)">
+          <col data-cap="96" data-min="61" style="width:var(--s-title)">
+          <col data-cap="110" data-min="109" style="width:var(--s-time)">
+          <col data-cap="108" data-min="104" style="width:var(--s-bind)">
+          <col data-cap="88" data-min="71" style="width:var(--s-client)">
+          <col data-cap="94" data-min="94" style="width:var(--s-req)">
+          <col data-cap="80" data-min="76" style="width:var(--s-tok)">
+          <col data-cap="104" data-min="79" style="width:var(--s-models)">
+          <col data-cap="90" data-min="87" style="width:var(--s-vendors)">
+          <col data-cap="88" data-min="87" style="width:var(--s-latency)">
+          <col data-cap="124" data-min="124" style="width:var(--s-success)">
         </colgroup>
         <thead>
           <tr>
@@ -3399,6 +3406,12 @@ function switchTab(name) {
   currentTab = initial;
   applyTabState(initial);
   syncTabUrl(initial);
+  // Sessions 表列宽按容器宽度拟合（算法与 Config 表同一份：ConfigTab.fitColumns），跟随容器变化
+  const sessionsWrap = document.getElementById('sessions-table-wrap');
+  if (sessionsWrap && window.ConfigTab && window.ConfigTab.fitColumns) {
+    window.ConfigTab.fitColumns(sessionsWrap);
+    if (window.ResizeObserver) new ResizeObserver(function () { window.ConfigTab.fitColumns(sessionsWrap); }).observe(sessionsWrap);
+  }
   // Load version immediately regardless of active tab
   fetchJSON('/api/dashboard/summary?days=7').then(function(s) {
     if (s && s.version) document.getElementById('version-badge').textContent = 'v' + s.version;
