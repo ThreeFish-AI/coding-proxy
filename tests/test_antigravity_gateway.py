@@ -107,23 +107,30 @@ def _envelope_body(
     model: str = "gemini-3.8-flash",
     request_id: str = "agent/antigravity/abc123def4567890/7",
     contents: list[dict[str, Any]] | None = None,
-    conversation_title: str = "",
+    request_type: str = "agent",
+    referenced_title: str = "",
 ) -> bytes:
-    title_suffix = f", Title: {conversation_title}" if conversation_title else ""
+    """``referenced_title``：systemInstruction 里先出现一行「被引用会话」描述
+    （``Conversation ID: <other>, Title: <title>``，scope item 形态），再出现自我标识行."""
+    scope_item = (
+        f"Conversation ID: 11111111-2222-3333-4444-555555555555, Title: {referenced_title}\n"
+        if referenced_title
+        else ""
+    )
     return json.dumps(
         {
             "project": "aicode-consumers",
             "requestId": request_id,
             "model": model,
             "userAgent": "antigravity",
-            "requestType": "agent",
+            "requestType": request_type,
             "request": {
                 "contents": contents if contents is not None else [],
                 "systemInstruction": {
                     "parts": [
                         {
                             "text": "<user_information>"
-                            f"Conversation ID: {_CONV_ID}{title_suffix}</user_information>"
+                            f"{scope_item}Conversation ID: {_CONV_ID}</user_information>"
                         }
                     ]
                 },
@@ -662,7 +669,7 @@ def test_envelope_collects_first_user_content_texts() -> None:
     assert env.session_key == _CONV_ID
     # 只取首个 user Content 的 text part；model 回合与 functionResponse 回合不进候选
     assert env.user_texts == (_SHELL_TEXT,)
-    assert env.client_title == ""
+    assert env.request_type == "agent"
     assert env.content_roles == ()
     assert hash(env)  # frozen dataclass + tuple 字段保持可哈希
 
@@ -787,28 +794,34 @@ def test_envelope_reports_roles_when_session_has_no_user_text() -> None:
     assert helper.content_roles == ()
 
 
-def test_envelope_captures_client_title_on_conversation_line() -> None:
-    env = parse_request_envelope(_shell_body(conversation_title="Login Contrast Fix"))
+def test_envelope_ignores_referenced_conversation_title_line() -> None:
+    """``Conversation ID: <uuid>, Title: <title>`` 只用于描述被引用的其它会话（scope item），
+    不是本会话的自带标题：会话身份取无 Title 的自我标识行，标题不采（#326 静态取证）。"""
+    env = parse_request_envelope(_shell_body(referenced_title="Login Contrast Fix"))
     assert env.session_key == _CONV_ID
-    assert env.client_title == "Login Contrast Fix"
-    # 标题缺失时不误取
-    env = parse_request_envelope(_shell_body())
-    assert env.client_title == ""
-    # 标题只在同一行有效：换行后才出现、或逗号后换行再 Title: 都不取
-    for line in (
-        f"Conversation ID: {_CONV_ID}, Title:\nNext line text",
-        f"Conversation ID: {_CONV_ID},\nTitle: Second Line",
-    ):
-        env = parse_request_envelope(
-            json.dumps(
-                {
-                    "requestId": "agent/x/1",
-                    "request": {"systemInstruction": {"parts": [{"text": line}]}},
+    assert not hasattr(env, "client_title")
+    # 只有带 Title 的行时不得据其成键
+    only = json.dumps(
+        {
+            "requestId": "agent/x/1",
+            "request": {
+                "systemInstruction": {
+                    "parts": [
+                        {
+                            "text": "Conversation ID: 11111111-2222-3333-4444-555555555555, Title: Other"
+                        }
+                    ]
                 }
-            ).encode()
-        )
-        assert env.session_key == _CONV_ID
-        assert env.client_title == ""
+            },
+        }
+    ).encode()
+    assert parse_request_envelope(only).session_key == "x"  # 回退到 requestId 派生
+
+
+def test_envelope_carries_request_type_for_debug_evidence() -> None:
+    env = parse_request_envelope(_shell_body(request_type="REQUEST_TYPE_CASCADE"))
+    assert env.request_type == "REQUEST_TYPE_CASCADE"
+    assert parse_request_envelope(_shell_body(request_type="")).request_type == ""
 
 
 # ── 标题准入规则（fail-closed） ─────────────────────────────────
@@ -864,12 +877,25 @@ def test_title_open_tag_may_carry_attributes() -> None:
     assert result.title == _USER_TEXT
 
 
-def test_title_inner_quoted_close_tag_keeps_full_text() -> None:
-    """原文里引用了闭合标签字面量时，以最后一个闭合标签为准."""
+def test_title_two_shells_in_one_part_take_first_closed_shell() -> None:
+    """同一 text part 出现两个壳：只取第一个闭合壳，不把中段标签字面量与第二个壳截进标题
+    （#329 review 复核形态③：此前首个开标签到最后一个闭标签，标题带标签字面量）."""
+    result = derive_session_title(
+        [
+            "<USER_REQUEST>第一个请求</USER_REQUEST>说明文字<USER_REQUEST>第二个请求</USER_REQUEST>"
+        ]
+    )
+    assert result.title == "第一个请求"
+    # 原文里引用了闭合标签字面量：按第一个闭合标签截断（宁可短，不带标签字面量）
     result = derive_session_title(
         ["<USER_REQUEST>explain </USER_REQUEST> means\n</USER_REQUEST>"]
     )
-    assert result.title == "explain </USER_REQUEST> means"
+    assert result.title == "explain"
+    # 第一个壳为空时不跳到第二个壳（空壳即不成题）
+    result = derive_session_title(
+        ["<USER_REQUEST>  </USER_REQUEST><USER_REQUEST>x</USER_REQUEST>"]
+    )
+    assert result == ("", ("EMPTY_SHELL",))
 
 
 def test_title_unknown_xml_block_is_skipped() -> None:
@@ -1056,7 +1082,7 @@ def test_exempt_prefixes_reach_gateway_handler(
     handler_logs = logs_from(_HANDLER_LOGGER)
     assert any("reason=EXEMPT_OR_SANITIZED" in m for m in handler_logs)
     assert not any(_USER_TEXT in m for m in handler_logs)
-    deriver_logs = logs_from("coding.proxy.routing.executor")
+    deriver_logs = logs_from("coding.proxy.routing.session_title")
     assert any(
         "skipped by exempt prefix" in m and _USER_TEXT in m for m in deriver_logs
     )
@@ -1182,7 +1208,7 @@ def test_title_skip_reasons_logged_at_debug(
             )
             client.post(
                 "/api/antigravity/v1internal:generateContent",
-                content=_shell_body(conversation_title="Login Contrast Fix"),
+                content=_shell_body(referenced_title="Login Contrast Fix"),
             )
     messages = [rec.getMessage() for rec in caplog.records]
     assert any(
@@ -1191,9 +1217,11 @@ def test_title_skip_reasons_logged_at_debug(
         and compacted not in m
         for m in messages
     )
-    assert any("reason=NO_USER_CONTENT roles=model" in m for m in messages)
-    # 客户端标题上线时只记长度，不记正文
-    assert any("carries client title" in m and "len=18" in m for m in messages)
+    assert any(
+        "reason=NO_USER_CONTENT roles=model request_type=agent" in m for m in messages
+    )
+    assert any("request_type=agent" in m for m in messages)
+    # 被 "Title:" 行描述的是别的会话：既不改会话身份，也不进日志
     assert not any("Login Contrast Fix" in m for m in messages)
 
 
@@ -1255,3 +1283,137 @@ def test_app_wires_exempt_prefixes_into_gateway_handler() -> None:
         )
     )
     assert app.state.antigravity_handler._title_exempt_prefixes == ("# 目标",)
+
+
+# ── #329：压缩后首见与 sub-agent 形态 ───────────────────────────────
+
+_COMPACTION_PREAMBLE = (
+    "<COMPACTED_HISTORY>\nSteps up to STEP_10 were compacted to fit the context window. "
+    "Preserved below: the initial user request, the latest agent checkpoint summary, "
+    "user messages, and a one-line log of the agent's actions. Tool outputs and agent "
+    "reasoning from this range are omitted.\n"
+)
+_SUBAGENT_TEXT = (
+    "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided "
+    "by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n"
+    "[Message] timestamp=2026-09-30T07:37:10Z sender=db12190c-9c51-4f39-8908-dbd5cc23f246 "
+    "priority=MESSAGE_PRIORITY_HIGH content=分析 guided-learn 与 preening-substrate 的差距并给出蓝图\n"
+    "具体要求：\n1. 识别设计模式\n</SYSTEM_MESSAGE>"
+)
+
+
+def test_title_compacted_history_with_initial_user_request_shell() -> None:
+    """压缩块内带 <INITIAL_USER_REQUEST> 且内文是壳：取壳内文成题（客户端 buildCompactedHistory 模板）."""
+    text = (
+        _COMPACTION_PREAMBLE
+        + "<INITIAL_USER_REQUEST>\n<USER_REQUEST>\n修复登录页对比度\n</USER_REQUEST>\n"
+        "</INITIAL_USER_REQUEST>\n<LATEST_AGENT_CHECKPOINT>\n…\n</LATEST_AGENT_CHECKPOINT>\n"
+        "<USER_MESSAGES>\n继续\n</USER_MESSAGES>\n</COMPACTED_HISTORY>"
+    )
+    result = derive_session_title([text])
+    assert result.title == "修复登录页对比度"
+    assert result.skipped == ()
+
+
+def test_title_compacted_history_initial_request_bare_is_skipped() -> None:
+    """<INITIAL_USER_REQUEST> 内文不是壳：沿用同一准入规则，不成题并留原因码."""
+    text = (
+        _COMPACTION_PREAMBLE
+        + "<INITIAL_USER_REQUEST>\n裸文本的首请求\n</INITIAL_USER_REQUEST>\n"
+        "</COMPACTED_HISTORY>"
+    )
+    assert derive_session_title([text]) == (
+        "",
+        ("COMPACTED_HISTORY_BLOCK", "INITIAL_USER_REQUEST:NO_SHELL"),
+    )
+    # 没有 INITIAL 块 / 未闭合：整条不成题
+    assert derive_session_title([_COMPACTION_PREAMBLE + "</COMPACTED_HISTORY>"]) == (
+        "",
+        ("COMPACTED_HISTORY_BLOCK",),
+    )
+    assert derive_session_title(
+        [
+            _COMPACTION_PREAMBLE
+            + "<INITIAL_USER_REQUEST>\n<USER_REQUEST>x</USER_REQUEST>"
+        ]
+    ) == ("", ("COMPACTED_HISTORY_BLOCK", "INITIAL_USER_REQUEST_UNCLOSED"))
+
+
+def test_title_compacted_anywhere_in_first_turn_blocks() -> None:
+    """review 复核形态①②：压缩块落在壳内、或裸文本说明在前再接壳，都不成题（标题不是压缩摘要 / 中段请求）."""
+    inside_shell = (
+        "<USER_REQUEST>\n"
+        + _COMPACTION_PREAMBLE
+        + "</COMPACTED_HISTORY>\n</USER_REQUEST>"
+    )
+    assert derive_session_title([inside_shell]) == ("", ("COMPACTED_HISTORY_BLOCK",))
+    bare_then_shell = (
+        "以下是之前对话的摘要。\n" + _COMPACTION_PREAMBLE + "</COMPACTED_HISTORY>"
+        "\n<USER_REQUEST>中段的某个请求</USER_REQUEST>"
+    )
+    assert derive_session_title([bare_then_shell]) == ("", ("COMPACTED_HISTORY_BLOCK",))
+    # 压缩 part 之后紧跟的壳（当轮请求）也不会被采用：整条首回合不成题
+    assert (
+        derive_session_title(
+            [
+                _COMPACTION_PREAMBLE + "</COMPACTED_HISTORY>",
+                "<USER_REQUEST>当轮请求</USER_REQUEST>",
+            ]
+        ).title
+        == ""
+    )
+
+
+def test_title_subagent_dispatch_message_body_is_title() -> None:
+    """sub-agent 轨迹首条 user 文本 = 固定说明 + <SYSTEM_MESSAGE>[Message] … sender=<父会话> content=<任务>：
+    模板头部精确命中时任务正文成题；头部不符仍是 BARE_TEXT:system_message."""
+    result = derive_session_title([_SUBAGENT_TEXT])
+    assert result.title.startswith("分析 guided-learn 与 preening-substrate 的差距")
+    assert result.skipped == ()
+    # sender 不是 uuid / 字段顺序不同 → 不命中，不放宽裸文本
+    forged = _SUBAGENT_TEXT.replace(
+        "sender=db12190c-9c51-4f39-8908-dbd5cc23f246", "sender=root"
+    )
+    assert derive_session_title([forged]) == ("", ("BARE_TEXT:system_message",))
+    # 豁免前缀同样作用于 sub-agent 正文
+    assert derive_session_title([_SUBAGENT_TEXT], ["分析 guided-learn"]) == (
+        "",
+        ("SUBAGENT_MESSAGE", "EXEMPT_OR_SANITIZED"),
+    )
+    # 空正文
+    empty = (
+        _SUBAGENT_TEXT[: _SUBAGENT_TEXT.index("content=") + len("content=")]
+        + "\n</SYSTEM_MESSAGE>"
+    )
+    assert derive_session_title([empty]) == ("", ("SUBAGENT_MESSAGE:EMPTY",))
+
+
+def test_subagent_and_compacted_titles_reach_session_meta(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    for client, captured, recorder in _make_app(_ok_route):
+        client.post(
+            "/api/antigravity/v1internal:generateContent",
+            content=_envelope_body(
+                contents=[{"role": "user", "parts": [{"text": _SUBAGENT_TEXT}]}],
+                request_type="REQUEST_TYPE_CASCADE",
+            ),
+        )
+        assert recorder.title_calls[-1][1].startswith("分析 guided-learn")
+        client.post(
+            "/api/antigravity/v1internal:generateContent",
+            content=_envelope_body(
+                contents=[
+                    {
+                        "role": "user",
+                        "parts": [
+                            {
+                                "text": _COMPACTION_PREAMBLE
+                                + "<INITIAL_USER_REQUEST><USER_REQUEST>压缩前的首请求</USER_REQUEST></INITIAL_USER_REQUEST></COMPACTED_HISTORY>"
+                            }
+                        ],
+                    }
+                ]
+            ),
+        )
+        assert recorder.title_calls[-1][1] == "压缩前的首请求"
