@@ -151,6 +151,12 @@ span.cfg-map-key { color: var(--text-secondary); }
 .cfg-table .cfg-cell-actions { overflow: visible; }
 .cfg-table .cfg-cell-actions .cfg-btn + .cfg-btn { margin-left: 4px; }
 .cfg-list-row { cursor: pointer; }
+/* Order 列：拖拽手柄 + ↑/↓（手柄仅可从自身发起拖拽，行点击不受影响） */
+.cfg-cell-order .cfg-drag-handle { margin-right: 4px; cursor: grab; user-select: none; color: var(--text-tertiary); letter-spacing: -1px; }
+.cfg-cell-order .cfg-drag-handle:active { cursor: grabbing; }
+.cfg-list-row.cfg-dragging > td { opacity: .4; }
+.cfg-list-row.cfg-drag-above > td { box-shadow: inset 0 2px 0 var(--accent-blue); }
+.cfg-list-row.cfg-drag-below > td { box-shadow: inset 0 -2px 0 var(--accent-blue); }
 .cfg-row-open > td { background: rgba(88,166,255,.05); }
 .cfg-detail-row > td { padding: 0 0 6px; white-space: normal; overflow: visible; }
 .cfg-detail { margin: 4px 0 0; padding: 12px 16px; }

@@ -321,6 +321,13 @@ _NODE_HARNESS = textwrap.dedent(
     const reordered = h.clone(base);
     reordered.vendors.reverse();
     assert.strictEqual(h.countChangedFields(base, reordered, {}), 1);
+    // pricing 仅行序变化：计 1 处；diff 按行键配对看不到，单独给一条「顺序」
+    const lab2 = { label: p => p, skip: () => false, sectionLabel: s => s, rowTitle: (s, r) => r.vendor + '/' + r.model };
+    const pr = { pricing: [{ vendor: 'a', model: 'x' }, { vendor: 'a', model: 'y' }] };
+    const pr2 = h.clone(pr); pr2.pricing.reverse();
+    assert.strictEqual(h.countChangedFields(pr, pr2, {}), 1);
+    assert.deepStrictEqual(h.changedRows(pr, pr2, lab2).map(g => g.rows),
+      [[{ path: 'pricing', label: '顺序', before: 'a/x → a/y', after: 'a/y → a/x' }]]);
 
     // 改回缺省值：base 未显式设置该键 → 删除键，dirty 清除
     const b2 = { vendor: 'kimi' }, w2 = { vendor: 'kimi' };
@@ -561,7 +568,7 @@ _DOM_HARNESS = textwrap.dedent(
     const store = {};
     const confirms = [];
     const win = {
-      location: { hash: '', pathname: '/dashboard', search: '?tab=config', href: 'http://127.0.0.1/dashboard?tab=config' },
+      location: { hash: '', pathname: '/dashboard', search: '?tab=config&section=models', href: 'http://127.0.0.1/dashboard?tab=config&section=models' },
       history: { state: null, replaceState() {} },
       localStorage: { getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: k => { delete store[k]; } },
       confirm: m => { confirms.push(m); return true; },
@@ -619,6 +626,15 @@ _DOM_HARNESS = textwrap.dedent(
     const undo = () => root.querySelectorAll('.cfg-savebar .cfg-link').find(b => b.textContent === '撤销');
 
     (async () => {
+      // 0) URL 段名与页签文案一致：初始链接 section=models 落到 Models 页签（配置键 pricing），写回 URL 也用 models
+      let lastUrl = '';
+      win.history.replaceState = (s, t, u) => { lastUrl = String(u); win.location.href = lastUrl; };
+      view = mkView([], pricing.slice());
+      await CT.refresh(true);
+      assert.ok(root.querySelector('.cfg-pills .range-btn[data-pill="pricing"]').classList.contains('active'), 'section=models opens the Models pill');
+      pill('pricing');  // 已在 Models 页签：点击仍同步 URL
+      assert.ok(lastUrl.includes('section=models') && !lastUrl.includes('pricing'), 'syncUrl writes the tab label name: ' + lastUrl);
+
       // 1) pricing 行不可删除：已保存行无「删除」，以「下线」产生本地修改；未覆盖时无「合并」banner
       view = mkView([], pricing.slice());
       await CT.refresh(true);
@@ -926,6 +942,46 @@ _DOM_HARNESS = textwrap.dedent(
       rows()[0].click(); // shim 连带展开后的收起（浏览器中此处不会展开）
       actionBtn(rows()[0], '上线').click();
       assert.ok(rows()[0].textContent.includes('Online'), 'online row shows Status Online');
+
+      // 12b) Models 页：拖拽排序（手柄 dragstart → 目标行 dragover / drop，与 ↑/↓ 等价）与「隐藏已下线」过滤视图
+      const handle = i => rows()[i].querySelector('.cfg-drag-handle');
+      assert.ok(handle(1), 'ordered list renders a drag handle');
+      handle(1).dispatch('dragstart', { dataTransfer: { effectAllowed: '', setData() {}, setDragImage() {} } });
+      assert.ok(rows()[1].classList.contains('cfg-dragging'), 'source row is marked while dragging');
+      rows()[0].dispatch('dragover', { clientY: 0 });
+      assert.ok(rows()[0].classList.contains('cfg-drag-above'), 'dragover marks the drop position (upper half)');
+      rows()[0].dispatch('drop', { clientY: 0 });
+      assert.ok(rows()[0].textContent.includes('y') && rows()[1].textContent.includes('x'), 'drop moves the dragged row');
+      assert.strictEqual(rows()[0].getAttribute('data-path'), 'pricing.0', 'rows rebind to their new real index');
+      assert.ok(!root.querySelector('.cfg-dragging, .cfg-drag-above, .cfg-drag-below'), 'drop clears drag marks');
+      assert.strictEqual(CT.isDirty(), true);
+      const hideBtn = () => root.querySelectorAll('.cfg-section-head .cfg-btn').find(b => /^(隐藏|显示)已下线/.test(b.textContent));
+      assert.strictEqual(hideBtn().textContent, '隐藏已下线');
+      actionBtn(rows()[0], '下线').click();  // y 下线
+      hideBtn().click();
+      assert.strictEqual(rows().length, 1, 'offline row hidden');
+      assert.ok(rows()[0].textContent.includes('x'));
+      assert.strictEqual(hideBtn().textContent, '显示已下线（1）');
+      assert.strictEqual(hideBtn().getAttribute('aria-pressed'), 'true');
+      hideBtn().click();
+      assert.strictEqual(rows().length, 2, 'toggle shows offline rows again');
+      assert.ok(rows()[0].textContent.includes('Offline'), 'hiding is view-only: the row is still offline');
+
+      // 12c) 过滤视图原位回填：被隐藏行夹在中间时，移动可见行不覆盖、不复制它
+      view = mkView(['pricing'], [{ vendor: 'a', model: 'x' }, { vendor: 'a', model: 'y' }, { vendor: 'a', model: 'z' }]);
+      await CT.refresh(true);
+      pill('pricing');
+      actionBtn(rows()[1], '下线').click();
+      hideBtn().click();
+      assert.ok(rows().length === 2 && rows()[0].textContent.includes('x') && rows()[1].textContent.includes('z'), 'middle offline row hidden');
+      assert.strictEqual(rows()[1].getAttribute('data-path'), 'pricing.2', 'visible row keeps its real index in the filtered view');
+      actionBtn(rows()[0], '↓').click();
+      hideBtn().click();
+      const texts = rows().map(r => r.textContent);
+      assert.ok(texts[0].includes('z') && texts[2].includes('x'), 'visible rows swapped in place, hidden row untouched: ' + texts.join('|'));
+      assert.ok(texts[1].includes('y') && texts[1].includes('Offline'), texts.join('|'));
+      assert.strictEqual(rows().length, 3);
+      assert.strictEqual(store['coding-proxy.config-hide-offline'], '0', 'hide-offline preference is remembered per browser, off at the end');
 
       // 13) Per-Model 行移除后保存栏给「撤销」，撤销恢复该模型的上限
       view = mkView([], pricing.slice());

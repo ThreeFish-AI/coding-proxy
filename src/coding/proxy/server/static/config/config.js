@@ -120,14 +120,24 @@
   function dirtySections(base, work) {
     return EDITABLE.filter(function (s) { return !deepEqual(base[s], work[s]); });
   }
-  function countDiff(a, b) {
+  function countDiff(a, b, sec) {
     if (deepEqual(a, b)) return 0;
     if (isObj(a) && isObj(b)) {
       var keys = Object.keys(a).concat(Object.keys(b).filter(function (k) { return !(k in a); }));
       return keys.reduce(function (n, k) { return n + countDiff(a[k], b[k]); }, 0);
     }
-    if (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every(isObj)) {
-      return a.reduce(function (n, x, i) { return n + countDiff(x, b[i]); }, 0);
+    if (Array.isArray(a) && Array.isArray(b) && a.every(isObj) && b.every(isObj)) {
+      // 有行键的列表（pricing / model_mapping …）按键配对：行序变化不计字段，仅增删与字段变化计数
+      if (ROW_KEY[sec]) {
+        var pool = {}, paired = 0, n = 0;
+        b.forEach(function (y) { var k = rowKeyOf(sec, y); (pool[k] = pool[k] || []).push(y); });
+        a.forEach(function (x) {
+          var q = pool[rowKeyOf(sec, x)];
+          if (q && q.length) { paired++; n += countDiff(x, q.shift(), sec); } else n += 1;
+        });
+        return n + (b.length - paired);
+      }
+      if (a.length === b.length) return a.reduce(function (n, x, i) { return n + countDiff(x, b[i], sec); }, 0);
     }
     return 1;
   }
@@ -137,7 +147,7 @@
   function countChangedFields(base, work, ops) {
     var n = 0;
     dirtySections(base, work).forEach(function (s) {
-      if (s !== 'vendors') { n += countDiff(base[s], work[s]); return; }
+      if (s !== 'vendors') { n += countDiff(base[s], work[s], s) || 1; return; }  // 0 = 仅行序变化
       var a = vendorMap(base.vendors), b = vendorMap(work.vendors);
       var types = Object.keys(a).concat(Object.keys(b).filter(function (t) { return !(t in a); }));
       var m = types.reduce(function (k, t) { return k + (t in a && t in b ? countDiff(a[t], b[t]) : 1); }, 0);
@@ -259,7 +269,14 @@
         return;
       }
       var rows = open(o.sectionLabel(s));
-      if (Array.isArray(base[s]) || Array.isArray(work[s])) diffRows(s, base[s] || [], work[s] || [], rows, o);
+      if (Array.isArray(base[s]) || Array.isArray(work[s])) {
+        diffRows(s, base[s] || [], work[s] || [], rows, o);
+        var ka = (base[s] || []).map(function (r) { return rowKeyOf(s, r); }), kb = (work[s] || []).map(function (r) { return rowKeyOf(s, r); });
+        // 仅行序变化（键集合相同）：按行键配对的 diff 看不到，单独给一条「顺序」
+        if (ROW_KEY[s] && ka.length === kb.length && ka.join('\u0000') !== kb.join('\u0000') && ka.slice().sort().join('\u0000') === kb.slice().sort().join('\u0000')) {
+          rows.push({ path: s, label: '顺序', before: (base[s] || []).map(function (r) { return o.rowTitle(s, r); }).join(' → '), after: (work[s] || []).map(function (r) { return o.rowTitle(s, r); }).join(' → ') });
+        }
+      }
       else diffLeaves(base[s], work[s], s, rows, o);
     });
     return groups.filter(function (g) { return g.rows.length; });
@@ -323,6 +340,7 @@
     specs: [], specMap: {}, schema: { fields: {}, groups: {} },
     retryOnly: null, fatalText: null,
     confirming: false, focus: null, focusTo: null, focusRemap: null, newRow: null, undo: null, live: null,
+    moves: {}, drag: null, hideOffline: hideOfflinePref(),
   };
   var uid = 0;
 
@@ -367,6 +385,9 @@
 
   // ── Admin token ───────────────────────────────────────────
   function storageGet() { try { return window.localStorage.getItem(TOKEN_KEY); } catch (e) { return null; } }
+  // Models 页「隐藏已下线」是浏览习惯，不是配置：按浏览器记忆，不进 payload
+  var HIDE_KEY = 'coding-proxy.config-hide-offline';
+  function hideOfflinePref() { try { return window.localStorage.getItem(HIDE_KEY) === '1'; } catch (e) { return false; } }
   function storageSet(v) {
     try { if (v) window.localStorage.setItem(TOKEN_KEY, v); else window.localStorage.removeItem(TOKEN_KEY); } catch (e) { /* 存储不可用时仅保留内存态 */ }
   }
@@ -612,14 +633,18 @@
   }
   function secErr(prefix) { return errorAt(prefix); }
   // URL 体系（唯一入口，无旧链接兼容层）：
-  //   ?tab=config&section=<pill>            一级页签：vendors | pricing | clients | session_policies | failover | system
+  //   ?tab=config&section=<pill>            一级页签：vendors | models | clients | session_policies | failover | system
   //   ?tab=config&section=vendors.<sub>     Vendors 子页签：tiers | native_api | <vendor 名>
   //   ?tab=config&section=clients.<cat>     Clients 子页签：<client category> | antigravity_gateway
   //   末段再带 .<sec>                      三级子页签：general | model_mapping | policies | server …
+  // URL 段名与页签文案一致：配置键 pricing 的页签叫 Models，URL 写 models（读取时仍接受 pricing）
+  var URL_NAME = { pricing: 'models' };
+  var PILL_BY_URL = {};
+  Object.keys(URL_NAME).forEach(function (k) { PILL_BY_URL[URL_NAME[k]] = k; });
   function syncUrl() {
     try {
       var url = new URL(window.location.href);
-      var sec = S.pill;
+      var sec = URL_NAME[S.pill] || S.pill;
       if (S.pill === 'vendors' && S.vendor) sec = 'vendors.' + S.vendor;
       else if (S.pill === 'clients' && S.client) sec = 'clients.' + S.client;
       if (S.sec) sec += '.' + S.sec;
@@ -630,6 +655,7 @@
   function readUrlSection() {
     try {
       var parts = (new URL(window.location.href).searchParams.get('section') || '').split('.');
+      parts[0] = PILL_BY_URL[parts[0]] || parts[0];
       if (!PILLS.some(function (p) { return p[0] === parts[0]; })) return;  // 未知 section 走默认页签
       S.pill = parts[0];
       if (parts[1] && parts[0] === 'vendors') S.vendor = parts[1];
@@ -947,11 +973,73 @@
     return h('div', { class: 'ft-table-wrap', 'data-path': path }, h('table', { class: 'cfg-table' }, [cg, h('thead', {}, head), h('tbody', {}, rows)]));
   }
   function cell(text, cls) { return h('td', { class: 'cfg-trunc ' + (cls || ''), text: fmtVal(text) }); }
-  function orderCell(arr, i, onMove) {
-    return h('td', { class: 'cfg-cell-actions' }, [
+  function orderCell(arr, i, onMove, prefix) {
+    // 拖拽手柄（HTML5 DnD，事件委托见 bindListDnd）与 ↑/↓ 等价；只读态不出手柄
+    var handle = S.readonly ? null : h('span', {
+      class: 'cfg-drag-handle', draggable: 'true', text: '⋮⋮', 'aria-hidden': 'true', title: '拖拽调整顺序（或用 ↑ / ↓）',
+      onclick: function (e) { e.stopPropagation(); },
+    });
+    return h('td', { class: 'cfg-cell-actions cfg-cell-order' }, [handle,
       btn('↑', function (e) { e.stopPropagation(); onMove(i, i - 1); }, 'cfg-btn-icon', { 'aria-label': '上移', disabled: S.readonly || i === 0 }),
       btn('↓', function (e) { e.stopPropagation(); onMove(i, i + 1); }, 'cfg-btn-icon', { 'aria-label': '下移', disabled: S.readonly || i === arr.length - 1 }),
     ]);
+  }
+  // 列表行拖拽排序：dragstart 只从手柄发起，dragover / drop 限定在同一张表（同 prefix）内；
+  // 真正的移动复用 listBlock 的 move（经 S.moves 注册表，每次渲染刷新）
+  function listRowsOf(wrap) { return Array.prototype.slice.call(wrap.querySelectorAll('tr.cfg-list-row')); }
+  function dragRowOf(el) { return el && el.closest ? el.closest('tr.cfg-list-row') : null; }
+  function clearDragVisual() {
+    if (!S.root) return;
+    Array.prototype.forEach.call(S.root.querySelectorAll('.cfg-dragging, .cfg-drag-above, .cfg-drag-below'), function (el) {
+      el.classList.remove('cfg-dragging'); el.classList.remove('cfg-drag-above'); el.classList.remove('cfg-drag-below');
+    });
+  }
+  // 松手后移动行的新下标：夹在区间内的其余行 ±1 平移（与 move 的 splice 语义一致）
+  function bindListDnd() {
+    var root = S.root;
+    root.addEventListener('dragstart', function (e) {
+      var handle = e.target && e.target.closest ? e.target.closest('.cfg-drag-handle') : null;
+      var row = dragRowOf(handle);
+      if (!row) return;
+      var wrap = row.closest('.ft-table-wrap'), rows = listRowsOf(wrap);
+      if (rows.length < 2) { e.preventDefault(); return; }
+      S.drag = { prefix: wrap.getAttribute('data-path'), from: rows.indexOf(row) };
+      row.classList.add('cfg-dragging');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        try { e.dataTransfer.setDragImage(row, 0, 0); } catch (err) { /* 部分浏览器不支持自定义拖影 */ }
+        try { e.dataTransfer.setData('text/plain', ''); } catch (err) { /* Firefox 需要 setData 才能开始拖拽 */ }
+      }
+    });
+    root.addEventListener('dragover', function (e) {
+      if (!S.drag) return;
+      var row = dragRowOf(e.target), wrap = row && row.closest('.ft-table-wrap');
+      if (!wrap || wrap.getAttribute('data-path') !== S.drag.prefix) return;
+      e.preventDefault();  // 允许落下
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      Array.prototype.forEach.call(wrap.querySelectorAll('.cfg-drag-above, .cfg-drag-below'), function (el) { el.classList.remove('cfg-drag-above'); el.classList.remove('cfg-drag-below'); });
+      if (row.classList.contains('cfg-dragging')) return;
+      var rect = row.getBoundingClientRect ? row.getBoundingClientRect() : { top: 0, height: 0 };
+      row.classList.add(e.clientY > rect.top + rect.height / 2 ? 'cfg-drag-below' : 'cfg-drag-above');
+    });
+    root.addEventListener('drop', function (e) {
+      if (!S.drag) return;
+      var row = dragRowOf(e.target), wrap = row && row.closest('.ft-table-wrap'), d = S.drag;
+      if (!wrap || wrap.getAttribute('data-path') !== d.prefix) return;
+      e.preventDefault();
+      S.drag = null;
+      clearDragVisual();
+      var to = dropIndexOf(d, row, e.clientY);
+      if (to !== d.from && S.moves[d.prefix]) S.moves[d.prefix](d.from, to);
+    });
+    root.addEventListener('dragend', function () { S.drag = null; clearDragVisual(); });
+  }
+  function dropIndexOf(d, row, clientY) {
+    var wrap = row.closest('.ft-table-wrap'), rows = listRowsOf(wrap), idx = rows.indexOf(row);
+    var rect = row.getBoundingClientRect ? row.getBoundingClientRect() : { top: 0, height: 0 };
+    var lower = clientY === undefined ? true : clientY > rect.top + rect.height / 2;
+    var to = d.from < idx ? (lower ? idx : idx - 1) : (lower ? idx + 1 : idx);
+    return Math.max(0, Math.min(rows.length - 1, to));
   }
   // 列表 section：固定列宽表格 + 展开行编辑 +（可选）↑/↓ 排序
   // 被移除行在保存栏里的名字：取前两列；刚「添加」还没填的空行统一叫「空行」
@@ -972,9 +1060,12 @@
     var setArr = function (a, open) {
       if (!o.filter) { setIn(S.work, o.parts, a); }
       else {
-        var full = real(), keep = full.filter(function (_, i) { return slots.indexOf(i) < 0; });
-        slots.forEach(function (slot, k) { keep[slot] = a[k]; });
-        setIn(S.work, o.parts, keep.concat(a.slice(slots.length)));
+        // 原位回填：过滤视图第 k 行落到其在全量中的 slot，非视图行原位保留（可在任意位置），新行追加末尾
+        var full = real();
+        setIn(S.work, o.parts, full.map(function (_, i) {
+          var k = slots.indexOf(i);
+          return k < 0 ? full[i] : a[k];
+        }).concat(a.slice(slots.length)));
       }
       S.expanded[o.key] = open; changed(); rerender();
     };
@@ -989,6 +1080,7 @@
       S.undo = null; // 撤销按下标插回，行序变了就不再是原位
       setArr(a, movedOpenIndex(S.expanded[o.key], from, to));
     };
+    S.moves[prefix] = move;  // 拖拽排序入口（bindListDnd）
     // 移除一行：不弹确认，保存栏给单级「撤销」（插回原位，不影响其后的其它编辑）
     var removeRow = function (i) {
       var a = arr().slice(), item = a.splice(i, 1)[0];
@@ -1012,7 +1104,7 @@
       var refresh = function () { var it = real()[ri(i)]; o.cols.forEach(function (c, k) { cells[k].textContent = fmtVal(c.text(it)); }); };
       var toggle = function () { if (window.getSelection && String(window.getSelection())) return; S.expanded[o.key] = open ? null : i; rerender(); };
       rows.push(h('tr', { class: 'cfg-list-row' + (open ? ' cfg-row-open' : ''), 'data-path': pathOf(i), onclick: toggle },
-        (o.ordered ? [orderCell(arr(), i, move)] : []).concat(cells, [h('td', { class: 'cfg-cell-actions' }, [
+        (o.ordered ? [orderCell(arr(), i, move, prefix)] : []).concat(cells, [h('td', { class: 'cfg-cell-actions' }, [
           btn(open ? '收起' : '编辑', function (e) { e.stopPropagation(); toggle(); }, 'cfg-btn-sm', { 'aria-expanded': open ? 'true' : 'false' }),
         ].concat(o.rowActions ? (o.rowActions(item, i) || []) : [], [
           S.readonly || !canDelete(item, i) ? null : btn('移除', function (e) { e.stopPropagation(); removeRow(i); }, 'cfg-btn-sm cfg-btn-danger'),
@@ -1295,7 +1387,7 @@
 
   RENDER.pricing = function (body) {
     var fresh = pricingMergeRows(S.view.overridden, S.base.pricing, S.work.pricing, S.view.defaults.pricing);
-    var before = [h('p', { class: 'cfg-note', text: '单价单位为每百万 token；修改后历史用量成本按新价格重算。定价行不可删除：退役模型请下线（不进 Model Bind 下拉，已绑会话保留，成本照常计价）。' })];
+    var before = [h('p', { class: 'cfg-note', text: '单价单位为每百万 token；修改后历史用量成本按新价格重算。行序即表内顺序，可拖拽或用 ↑ / ↓ 调整。定价行不可删除：退役模型请下线（不进 Model Bind 下拉，已绑会话保留，成本照常计价）；下线按模型名匹配 Model Bind 目录，忽略日期快照后缀与 . / - 写法差异，同名模型任一行下线即下线。' })];
     if (fresh.length && !S.readonly) {
       before.push(banner('info', '包内默认定价中有 ' + fresh.length + ' 行不在已保存的定价表中（定价表已覆盖默认值，不会自动合入）',
         [btn('合并', function () { S.work.pricing = (S.work.pricing || []).concat(clone(fresh)); changed(); rerender(); }, 'cfg-btn-sm')]));
@@ -1317,9 +1409,18 @@
       changed();
       rerender();
     }, 'cfg-btn-sm', { title: '默认行恢复包内默认价格，自定义行保留（pricing 行不可删除）' });
+    // 「隐藏已下线」只影响本页视图（过滤视图，下标原位回填），按浏览器记忆，不是配置
+    var offlineCount = (S.work.pricing || []).filter(function (r) { return r.online === false; }).length;
+    var hideBtn = btn(S.hideOffline ? '显示已下线（' + offlineCount + '）' : '隐藏已下线', function () {
+      S.hideOffline = !S.hideOffline;
+      try { window.localStorage.setItem(HIDE_KEY, S.hideOffline ? '1' : '0'); } catch (e) { /* 存储不可用时仅本次会话生效 */ }
+      S.expanded.pricing = null;  // 展开下标是过滤视图内的下标，视图变了就收起
+      rerender();
+    }, 'cfg-btn-sm', { 'aria-pressed': S.hideOffline ? 'true' : 'false', title: S.hideOffline ? '显示 online=false 的定价行' : '收起 online=false 的定价行（不影响保存内容与 Model Bind）' });
     body.appendChild(listBlock({
-      key: 'pricing', parts: ['pricing'], specPath: 'pricing', title: 'Pricing', ordered: false, before: before,
-      actions: S.readonly ? [] : [restoreBtn],
+      key: 'pricing', parts: ['pricing'], specPath: 'pricing', title: 'Pricing', ordered: true, before: before,
+      actions: S.readonly ? [hideBtn] : [restoreBtn, hideBtn],
+      filter: S.hideOffline ? function (r) { return r.online !== false; } : null,
       deletable: function (item, i) { return !savedRow(i); },
       rowActions: function (item, i) {
         if (S.readonly || !savedRow(i)) return null;
@@ -2015,6 +2116,7 @@
     ensureLive();
     S.schema = readSchemaDefaults();
     readUrlSection();
+    bindListDnd();
     clear(el);
     el.appendChild(h('div', { class: 'card empty', text: '切换到 Config 页时加载配置…' }));
   }

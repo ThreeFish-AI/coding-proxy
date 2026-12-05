@@ -392,6 +392,7 @@ class GenerationManager:
                 }
             )
             return
+        logger.info("coding-proxy started")
         await send({"type": "lifespan.startup.complete"})
         await receive()  # lifespan.shutdown
         try:
@@ -405,6 +406,8 @@ class GenerationManager:
             )
             return
         await send({"type": "lifespan.shutdown.complete"})
+        # 进程级停止只在此时打印一次；各 generation 的 lifespan 退出不计（热切换属常态）
+        logger.info("coding-proxy stopped")
 
     async def _startup(self) -> None:
         """启用初始 generation；配置无效、构建或 lifespan 启动失败时启用 degraded app."""

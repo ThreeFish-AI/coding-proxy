@@ -21,6 +21,7 @@ from coding.proxy.vendors.model_catalog import (
     builtin_identity_rules,
     compose_bindable_catalog,
     model_version,
+    offline_key,
 )
 from coding.proxy.vendors.zhipu import ZhipuVendor
 
@@ -214,6 +215,32 @@ class TestPricingDerivedCatalog:
             [_price("zhipu", "glm-5.5"), _price("minimax", "glm-5.5", online=False)],
         )
         assert next(e for e in cat if e["model"] == "glm-5.5")["offline"] is True
+
+    @pytest.mark.parametrize(
+        "row_model",
+        [
+            "claude-haiku-4-5-20251001",  # anthropic 日期快照名
+            "claude-haiku-4.5",  # copilot 点号写法
+            "Claude-Haiku-4-5",  # 大小写
+        ],
+    )
+    def test_offline_row_matches_builtin_by_alias(self, row_model):
+        """pricing 行用上游实际模型名、目录用族名：按归一键互配，下线对别名行同样生效."""
+        cat = compose_bindable_catalog(
+            ["anthropic"], [], [_price("anthropic", row_model, online=False)]
+        )
+        entry = next(e for e in cat if e["model"] == "claude-haiku-4-5")
+        assert entry["offline"] is True
+        # 相邻型号不受牵连
+        assert "offline" not in next(
+            e for e in cat if e["model"] == "claude-sonnet-4-6"
+        )
+
+    def test_offline_key_rules(self):
+        assert offline_key("claude-haiku-4.5") == offline_key("claude-haiku-4-5")
+        assert offline_key("claude-opus-4-7-20260101") == "claude-opus-4-7"
+        # 版本号中的数字不是日期后缀
+        assert offline_key("glm-5.3-flash") == "glm-5-3-flash"
 
     def test_empty_config_still_derives_from_pricing(self):
         """bindable_models 空清单时 pricing 派生条目照常进下拉."""
