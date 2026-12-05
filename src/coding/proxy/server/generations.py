@@ -270,7 +270,10 @@ class GenerationManager:
             dropped, model_dropped, vendor_dropped = (
                 _migrate_bindings(_bindings(old.app), gen.app) if old else (0, 0, 0)
             )
-            resets = _runtime_resets(old, gen, dropped, model_dropped, vendor_dropped)
+            order_kept = _migrate_order(old, gen) if old else False
+            resets = _runtime_resets(
+                old, gen, dropped, model_dropped, vendor_dropped, order_kept
+            )
             relayed = self._relay_reauth(old.app, gen.app) if old else []
         except BaseException:
             await gen.stop()
@@ -695,12 +698,32 @@ def _migrate_bindings(
     return dropped, model_dropped, vendor_dropped
 
 
+def _migrate_order(old: _Generation, new: _Generation) -> bool:
+    """把旧 generation 运行时调整的优先级顺序带到新 generation，返回是否迁移.
+
+    仅当配置侧 tiers 未变（新旧启用基线同一顺序）时迁移：用户在 Config 里改过 tiers
+    顺序 / 增删 vendor 则以配置为准（与重启效果一致）。旧 router 当前顺序等于其启用
+    基线（未在运行时调整）时无需迁移。
+    """
+    src, dst = _router(old.app), _router(new.app)
+    if src is None or dst is None:
+        return False
+    order = src.get_vendor_names()  # 旧 generation 当前顺序（含运行时调整）
+    if order == old.order or old.order != new.order:
+        return False
+    if dst.get_vendor_names() != new.order:
+        return False  # 新 router 按配置构建，理论上不会发生；保险起见不覆盖
+    dst.reorder_tiers(order)
+    return True
+
+
 def _runtime_resets(
     old: _Generation | None,
     new: _Generation,
     dropped: int,
     model_dropped: int = 0,
     vendor_dropped: int = 0,
+    order_kept: bool = False,
 ) -> list[str]:
     """切换后不再保留的旧 generation 运行时状态（中文，供 UI 展示）."""
     router = _router(old.app) if old is not None else None
@@ -734,7 +757,7 @@ def _runtime_resets(
     ):
         resets.append(f"运行时调整的并发上限已恢复为配置值：{overridden}")
     order = router.get_vendor_names()
-    if order != old.order and order != new.order:
+    if not order_kept and order != old.order and order != new.order:
         resets.append("运行时调整的优先级顺序已恢复为配置的 tiers")
     if dropped:
         resets.append(
