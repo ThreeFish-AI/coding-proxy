@@ -27,6 +27,7 @@ from ..config.routing import VendorConfig
 from ..config.schema import ProxyConfig
 from ..config.ui_registry import REGISTRY
 from ..logging.db import TimePeriod
+from ..routing.session_title import is_auxiliary_title
 from .security import ADMIN_TOKEN_HEADER, admin_token_matches
 
 # ── 品牌图标：Tabler prompt 核心笔划（> 与 _）+ 通透青绿圆环 ──────────────
@@ -1298,6 +1299,9 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="session-pagination" id="session-pagination">
         <span class="page-info" id="page-info"></span>
         <div style="display:flex;gap:6px;align-items:center">
+          <label class="page-size" title="显示 harness 注入式辅助调用产生的会话（会话命名 / 分支命名 / 记忆压缩等）">
+            <input type="checkbox" id="show-aux-sessions" onchange="toggleAuxSessions(this.checked)"> 显示辅助会话
+          </label>
           <label class="page-size" title="每页行数">
             <select id="page-size" onchange="changePageSize(this.value)">
               <option value="12">12 / 页</option>
@@ -3237,8 +3241,20 @@ function formatVendorTags(vendors, cats) {
 var allSessions = [];
 var sessionPage = 0;
 var sessionPageSize = 12;
+var sessionShowAux = false;
 var sessionBindMap = {};
 var sessionBindableModels = [];
+
+function visibleSessions() {
+  if (sessionShowAux) return allSessions;
+  return allSessions.filter(function(s) { return !s.auxiliary; });
+}
+
+function toggleAuxSessions(checked) {
+  sessionShowAux = !!checked;
+  sessionPage = 0;
+  renderSessionPage();
+}
 
 async function updateSessions() {
   try {
@@ -3263,11 +3279,13 @@ async function updateSessions() {
 }
 
 function renderSessionPage() {
-  var total = allSessions.length;
+  var all = visibleSessions();
+  var hiddenAux = allSessions.length - visibleSessions().length;
+  var total = all.length;
   var totalPages = Math.max(1, Math.ceil(total / sessionPageSize));
   if (sessionPage >= totalPages) sessionPage = totalPages - 1;
   var start = sessionPage * sessionPageSize;
-  var page = allSessions.slice(start, start + sessionPageSize);
+  var page = all.slice(start, start + sessionPageSize);
   var tbody = document.getElementById('sessions-tbody');
 
   if (!total) {
@@ -3294,7 +3312,7 @@ function renderSessionPage() {
           '</div>' +
           (metaLine ? '<div class="session-meta" title="' + escapeHtml(metaLine.title) + '">' + metaLine.html + '</div>' : '') +
         '</td>' +
-        '<td class="session-title" title="' + escapeHtml(sessionTitle) + '">' + (sessionTitle ? escapeHtml(sessionTitle) : '–') + '</td>' +
+        '<td class="session-title" title="' + escapeHtml(sessionTitle) + '">' + (sessionTitle ? (s.auxiliary ? '<span class="session-tag session-tag-muted" title="harness 注入式辅助调用（会话命名 / 分支命名等），非用户对话">辅助</span> ' : '') + escapeHtml(sessionTitle) : '–') + '</td>' +
         '<td>' + relativeTime(s.last_active_ts) + '</td>' +
         '<td class="cell-bind" onclick="event.stopPropagation()">' + selectHtml + '</td>' +
         '<td title="' + escapeHtml(clientsFull.join(', ')) + '">' + formatCategories(s.client_categories) + '</td>' +
@@ -3332,7 +3350,7 @@ function renderSessionPage() {
     }).join('');
   }
 
-  document.getElementById('page-info').textContent = total + ' sessions';
+  document.getElementById('page-info').textContent = total + ' sessions' + (hiddenAux ? ' · 已隐藏 ' + hiddenAux + ' 个辅助会话' : '');
   document.getElementById('page-num').textContent = (sessionPage + 1) + ' / ' + totalPages;
   document.getElementById('btn-prev').disabled = (sessionPage === 0);
   document.getElementById('btn-next').disabled = (sessionPage >= totalPages - 1);
@@ -3796,6 +3814,9 @@ def register_dashboard_routes(app: Any) -> None:
                 status_code=500,
                 media_type="application/json",
             )
+        # harness 注入式辅助调用（会话命名 / 分支命名等）单独成会话，前端默认折叠
+        for s in sessions:
+            s["auxiliary"] = is_auxiliary_title(s.get("title", ""))
         result = {"sessions": sessions, "hours": hours}
         return Response(
             content=json.dumps(result, ensure_ascii=False).encode(),
