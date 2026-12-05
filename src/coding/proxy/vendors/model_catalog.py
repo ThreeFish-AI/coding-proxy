@@ -177,7 +177,9 @@ def compose_bindable_catalog(
       identity 映射规则），填补内置目录滞后于上游新型号的缺口；按 (vendor,
       model) 精确去重，与内置/config 同名时让位
     - 下线以 model 为粒度：同名模型任一 pricing 行 ``online: false`` 即视为
-      下线，条目带 ``offline: true`` 标记——不进 ``get_bindable_models()``
+      下线（模型名按 :func:`offline_key` 归一后比对，pricing 行的日期快照后缀
+      ``-20251001`` 与 ``.``/``-`` 写法差异不影响匹配），条目带 ``offline: true``
+      标记——不进 ``get_bindable_models()``
       下拉与 PUT 校验，executor 链头解析与热切换迁移仍可见（已绑会话保留）
     - 按 model 去重；config 同名条目覆盖 label，tiers 非空时覆盖 tiers，
       ``exclude=True`` 时剔除该内置/派生条目（纯自定义条目 exclude 无效，warning）
@@ -198,7 +200,8 @@ def compose_bindable_catalog(
     for row in priced or ():
         vendor, model = str(row.vendor), str(row.model)
         online = bool(getattr(row, "online", True))
-        priced_online[model] = priced_online.get(model, True) and online
+        key = offline_key(model)
+        priced_online[key] = priced_online.get(key, True) and online
         if (vendor, model) not in seen_rows:
             seen_rows.add((vendor, model))
             priced_rows.append((vendor, model))
@@ -278,7 +281,7 @@ def compose_bindable_catalog(
 
     catalog = [merged[m] for m in order]
     for entry in catalog:
-        if not priced_online.get(str(entry["model"]), True):
+        if not priced_online.get(offline_key(str(entry["model"])), True):
             entry["offline"] = True
 
     # 稳定排序：版本号新的靠前，解析不出版本号的保持原相对顺序排最后
@@ -292,6 +295,19 @@ def compose_bindable_catalog(
 
 
 _VERSION_RE = re.compile(r"\d+(?:[.-]\d+)?")
+_DATE_SUFFIX_RE = re.compile(r"-\d{8}$")
+
+
+def offline_key(model: str) -> str:
+    """模型名 → 下线判定键：pricing 行与目录条目按下线状态互配时使用.
+
+    pricing 行记的是上游实际返回的模型名（如 anthropic 的日期快照
+    ``claude-haiku-4-5-20251001``、copilot 的 ``claude-haiku-4.5``），而目录条目
+    用的是族名 ``claude-haiku-4-5``；按原串精确比对会让「下线」对这类行失效。
+    归一规则：转小写、``.`` → ``-``、去掉尾部 ``-YYYYMMDD`` 日期快照后缀。
+    """
+    m = str(model).strip().lower().replace(".", "-")
+    return _DATE_SUFFIX_RE.sub("", m)
 
 
 def model_version(model: str) -> tuple[int, int] | None:

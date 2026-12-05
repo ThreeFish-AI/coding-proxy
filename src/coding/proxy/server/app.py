@@ -100,7 +100,9 @@ async def lifespan(app: FastAPI):
         await antigravity_handler.aclose()
     await compat_session_store.close()
     await token_logger.close()
-    logger.info("coding-proxy stopped")
+    # 每个 generation 的 app 都会走到这里（Dashboard 保存配置即热切换一代），不是进程停止；
+    # 进程级的 started / stopped 由 GenerationManager 在其 ASGI lifespan 首尾打印
+    logger.debug("coding-proxy app resources closed")
 
 
 def create_app(config: ProxyConfig | None = None) -> FastAPI:
