@@ -219,7 +219,11 @@ def create_app(config: ProxyConfig | None = None) -> FastAPI:
         redoc_url=None,
         openapi_url=None,
     )
-    install_security(app, allowed_hosts=config.server.allowed_hosts)
+    install_security(
+        app,
+        allowed_hosts=config.server.allowed_hosts,
+        remote_admin=config.server.remote_admin,
+    )
     app.state.router = router
     app.state.token_logger = token_logger
     app.state.compat_session_store = compat_session_store

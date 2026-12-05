@@ -708,7 +708,7 @@ _DOM_HARNESS = textwrap.dedent(
       assert.strictEqual(doc.getElementById(port.querySelector('.cfg-control').getAttribute('aria-labelledby')).textContent, 'Port');
       // System 二级页签：Server › Logging › Database › Auth › Migration；Migration 是独立页签
       const secTab = id => root.querySelector('.cfg-subpills-3 .range-btn[data-sec="' + id + '"]').click();
-      assert.deepStrictEqual(root.querySelectorAll('.cfg-subpills-3 .range-btn[data-sec]').map(b => b.getAttribute('data-sec')), ['server', 'migration']);  // harness registry 只登记了 server.port
+      assert.deepStrictEqual(root.querySelectorAll('.cfg-subpills-3 .range-btn[data-sec]').map(b => b.getAttribute('data-sec')), ['server', 'migration', 'history']);  // harness registry 只登记了 server.port
       assert.strictEqual(root.querySelectorAll('.cfg-row').filter(r => r.getAttribute('data-path') === null).length, 0, 'only the active section is rendered');
       secTab('migration');
       const migration = root.querySelectorAll('.cfg-row').filter(r => r.getAttribute('data-path') === null);
@@ -1068,3 +1068,30 @@ def test_session_policies_section_renders_model_fields():
         "['name', 'match.session_keys', 'match.client_category', 'tiers', 'model'])"
         in src
     )
+
+
+def test_config_history_tab_wired():
+    """System › History：变更历史与一键回滚接线（#286）——列表 / 差异预览 / 回滚三类请求都带 admin token."""
+    src = _CONFIG_JS.read_text(encoding="utf-8")
+    assert "RENDER.history = function (body)" in src
+    assert "groups.concat(['Migration', 'History'])" in src
+    assert "apiRequest('GET', '/api/config/history?limit=50')" in src
+    assert (
+        "apiRequest('GET', '/api/config/history/' + entry.id + '?mode=' + mode)" in src
+    )
+    assert (
+        "apiRequest('POST', '/api/config/history/' + entry.id + '/rollback?mode=' + mode)"
+        in src
+    )
+    # request() 与 apiRequest() 同一头部口径（X-Coding-Proxy-Admin）
+    assert (
+        "function request(method, body) { return apiRequest(method, '/api/config', body); }"
+        in src
+    )
+    assert "'X-Coding-Proxy-Admin': token() || ''" in src
+    # 只读态（legacy）不出回滚按钮；最新一条没有「回到此版」（与当前一致）
+    assert "if (!S.readonly) {" in src and "if (i > 0 && e.diff.length)" in src
+    # 回滚是破坏性操作：走页面内确认框并展示差异
+    assert "askConfirm({" in src and "danger: true" in src
+    # 整体重载后清空历史缓存（保存 / 回滚会产生新条目）
+    assert "S.history = null; // 整体重载后历史页重新拉取" in src

@@ -4,6 +4,8 @@
 server:
   host: "127.0.0.1"
   port: 3392
+  # 远程（非 loopback）访问 Dashboard / 管理 API 的策略：deny 一律 403（默认），token 需 admin token
+  # remote_admin: "deny"
 
 logging:
   level: "INFO"

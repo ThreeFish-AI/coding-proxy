@@ -27,9 +27,13 @@ NATIVE_PATH = "/api/openai/v1/models"
 
 def _config(**extra) -> ProxyConfig:
     return ProxyConfig(
-        vendors=[{"vendor": "anthropic", "enabled": True}],
-        native_api={"openai": {"enabled": True, "base_url": "https://api.openai.com"}},
-        **extra,
+        **{
+            "vendors": [{"vendor": "anthropic", "enabled": True}],
+            "native_api": {
+                "openai": {"enabled": True, "base_url": "https://api.openai.com"}
+            },
+            **extra,
+        }
     )
 
 
@@ -59,6 +63,13 @@ def app() -> FastAPI:
 
     app.state.router.route_message = _route_message
     return app
+
+
+def _admin() -> dict[str, str]:
+    """隔离 HOME 下的 admin token（conftest 已重定向 CODING_PROXY_HOME）."""
+    from coding.proxy.config.home import load_or_create_admin_token
+
+    return {"X-Coding-Proxy-Admin": load_or_create_admin_token()}
 
 
 @pytest.fixture
@@ -180,12 +191,23 @@ def test_native_passthrough_and_v1_not_host_checked(client):
 
 
 def test_allowed_hosts_extend_admin_surface(strict_hosts):
-    app = create_app(_config(server={"allowed_hosts": ["Proxy.LAN."]}))
+    """Host 白名单与远程策略正交：主机名放行后，远程管理面按 remote_admin=token 要求 admin token（#287）."""
+    app = create_app(
+        _config(server={"allowed_hosts": ["Proxy.LAN."], "remote_admin": "token"})
+    )
     with TestClient(app, base_url="http://proxy.lan:3392") as c:
-        assert c.get("/api/status").status_code == 200
-        assert c.get("/api/status", headers={"Host": "other.lan"}).status_code == 403
-        resp = c.post("/api/reset", headers={"Origin": "http://proxy.lan:3392"})
+        assert c.get("/api/status").status_code == 401  # 远程：缺 admin token
+        assert c.get("/api/status", headers=_admin()).status_code == 200
+        assert (
+            c.get("/api/status", headers={"Host": "other.lan", **_admin()}).status_code
+            == 403
+        )
+        resp = c.post(
+            "/api/reset", headers={"Origin": "http://proxy.lan:3392", **_admin()}
+        )
         assert resp.status_code == 200
+        # Dashboard 页面与静态资源不含数据：远程照常可达，数据接口才要 token
+        assert c.get("/dashboard").status_code == 200
 
 
 def test_allowed_hosts_normalized(caplog):
@@ -207,24 +229,36 @@ def test_allowed_hosts_normalized(caplog):
 
 
 def test_unbracketed_ipv6_allowed_host(strict_hosts):
-    app = create_app(_config(server={"allowed_hosts": ["FD00:0:0:0:0:0:0:5"]}))
+    app = create_app(
+        _config(
+            server={"allowed_hosts": ["FD00:0:0:0:0:0:0:5"], "remote_admin": "token"}
+        )
+    )
     with TestClient(app, base_url=BASE) as c:
         assert (
-            c.get("/api/status", headers={"Host": "[fd00::5]:3392"}).status_code == 200
+            c.get(
+                "/api/status", headers={"Host": "[fd00::5]:3392", **_admin()}
+            ).status_code
+            == 200
         )
-        assert c.get("/api/status", headers={"Host": "[fd00::6]"}).status_code == 403
+        assert (
+            c.get("/api/status", headers={"Host": "[fd00::6]", **_admin()}).status_code
+            == 403
+        )
 
 
 def test_origin_default_ports_behind_tls_proxy(strict_hosts):
     """Host 无端口（经默认端口 / 终止 TLS 的反代）时 Origin 可用其 scheme 的默认端口."""
-    app = create_app(_config(server={"allowed_hosts": ["proxy.lan"]}))
+    app = create_app(
+        _config(server={"allowed_hosts": ["proxy.lan"], "remote_admin": "token"})
+    )
     with TestClient(app, base_url="http://proxy.lan") as c:
         for origin in (
             "https://proxy.lan",
             "http://proxy.lan",
             "https://proxy.lan:443",
         ):
-            resp = c.post("/api/reset", headers={"Origin": origin})
+            resp = c.post("/api/reset", headers={"Origin": origin, **_admin()})
             assert resp.status_code == 200, origin
         for origin in (
             "https://proxy.lan:8443",
@@ -232,11 +266,13 @@ def test_origin_default_ports_behind_tls_proxy(strict_hosts):
             "https://other.lan",
             "https://localhost",
         ):
-            resp = c.post("/api/reset", headers={"Origin": origin})
+            resp = c.post("/api/reset", headers={"Origin": origin, **_admin()})
             assert resp.status_code == 403, origin
     with TestClient(app, base_url="http://proxy.lan:3392") as c:
         assert (
-            c.post("/api/reset", headers={"Origin": "https://proxy.lan"}).status_code
+            c.post(
+                "/api/reset", headers={"Origin": "https://proxy.lan", **_admin()}
+            ).status_code
             == 403
         )
 
@@ -464,3 +500,111 @@ def test_antigravity_cross_site_rejected(client):
     """豁免 host 检查不豁免 cross-site 防护（与 native passthrough 一致）."""
     resp = client.post(AGY_PATH, headers={"Sec-Fetch-Site": "cross-site"}, json={})
     assert resp.status_code == 403
+
+
+# ── L3：远程管理面策略（#287） ────────────────────────────────────
+
+
+def test_remote_admin_deny_by_default(strict_hosts):
+    """默认 deny：远程访问管理面一律 403（dashboard / 静态 / 非透传 /api），代理接口不受影响."""
+    app = create_app(_config(server={"allowed_hosts": ["proxy.lan"]}))
+    with TestClient(app, base_url="http://proxy.lan:3392") as c:
+        assert c.get("/api/status").status_code == 403
+        assert c.get("/dashboard").status_code == 403
+        assert c.get("/static/config/config.css").status_code == 403
+        assert c.post("/api/reset").status_code == 403
+        body = c.get("/api/status").json()
+        assert "server.remote_admin" in body["error"]["message"]
+        # 带 admin token 也不放行（deny 不是鉴权问题）
+        assert c.get("/api/status", headers=_admin()).status_code == 403
+        # 代理接口照常（透传与管理面正交；状态码来自上游 / 凭证层，不是管理面的 403）
+        assert c.get(NATIVE_PATH).status_code != 403
+        assert c.post(AGY_PATH, content=b"{}").status_code != 403
+        assert c.post("/v1/messages", json={}).status_code != 403
+        # 本机 loopback 不受影响
+    with TestClient(app, base_url=BASE) as c:
+        assert c.get("/api/status").status_code == 200
+        assert c.get("/dashboard").status_code == 200
+        assert c.post("/api/reset").status_code == 200
+
+
+def test_remote_admin_token_requires_admin_header(strict_hosts):
+    """token：远程管理 API 须带有效 admin token；无效 token 401；代理接口不受影响."""
+    app = create_app(
+        _config(server={"allowed_hosts": ["proxy.lan"], "remote_admin": "token"})
+    )
+    with TestClient(app, base_url="http://proxy.lan:3392") as c:
+        assert c.get("/api/status").status_code == 401
+        bad = c.get("/api/status", headers={"X-Coding-Proxy-Admin": "x" * 43})
+        assert bad.status_code == 401
+        assert bad.json()["error"]["type"] == "admin_token_required"
+        assert c.get("/api/status", headers=_admin()).status_code == 200
+        assert c.get("/dashboard").status_code == 200
+        # 代理接口不经管理面鉴权（此处 401 来自上游 / 凭证层，不是管理面的 admin_token_required）
+        native = c.get(NATIVE_PATH)
+        assert native.json().get("error", {}).get("type") != "admin_token_required"
+        # 配置写接口仍走原有 /api/config 自己的 admin 校验（口径一致）
+        assert c.get("/api/config", headers=_admin()).status_code == 200
+    # 本机 loopback：非 config 的管理 API 仍免 token（行为不变）
+    with TestClient(app, base_url=BASE) as c:
+        assert c.get("/api/status").status_code == 200
+
+
+def test_remote_detection_by_peer_even_with_loopback_host(strict_hosts, monkeypatch):
+    """对端非 loopback 时即便 Host 伪造为 127.0.0.1 也按远程处理；同机 LAN IP 直连仍算本机."""
+    from coding.proxy.server import security
+
+    # 直接调用判定函数：Host loopback + 对端远程 → remote
+    scope = {
+        "type": "http",
+        "headers": [(b"host", b"127.0.0.1:3392")],
+        "client": ("10.0.0.9", 50000),
+        "server": ("127.0.0.1", 3392),
+    }
+    assert security.is_remote_request(scope) is True
+    # 反代同机：Host 公网名 + 对端 127.0.0.1 → remote
+    scope = {
+        "type": "http",
+        "headers": [(b"host", b"proxy.lan:3392")],
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 3392),
+    }
+    assert security.is_remote_request(scope) is True
+    # 本机经 LAN IP 直连：Host = 对端 = 本机 IP → local
+    scope = {
+        "type": "http",
+        "headers": [(b"host", b"192.168.1.5:3392")],
+        "client": ("192.168.1.5", 50000),
+        "server": ("192.168.1.5", 3392),
+    }
+    assert security.is_remote_request(scope) is False
+    # loopback → local；TestClient（对端不可解析）只看 Host
+    scope = {
+        "type": "http",
+        "headers": [(b"host", b"localhost:3392")],
+        "client": ("testclient", 50000),
+        "server": ("127.0.0.1", 3392),
+    }
+    assert security.is_remote_request(scope) is False
+
+
+def test_runtime_write_through_requires_token_when_remote(strict_hosts):
+    """写穿到 config.db 的运行时调整（tier-order / concurrency）在远程 token 模式下同样要 admin token."""
+    app = create_app(
+        _config(
+            server={"allowed_hosts": ["proxy.lan"], "remote_admin": "token"},
+            vendors=[
+                {"vendor": "anthropic", "enabled": True},
+                {"vendor": "zhipu", "enabled": True, "api_key": "sk-test"},
+            ],
+        )
+    )
+    with TestClient(app, base_url="http://proxy.lan:3392") as c:
+        # 中间件层已 401（管理面 /api/*）；这里确认口径不是 403 deny
+        assert (
+            c.put(
+                "/api/tier-order", json={"vendors": ["zhipu", "anthropic"]}
+            ).status_code
+            == 401
+        )
+        assert c.get("/api/status", headers=_admin()).status_code == 200

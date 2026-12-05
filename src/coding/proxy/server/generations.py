@@ -472,7 +472,9 @@ def create_degraded_app(boot: BootResult) -> FastAPI:
         redoc_url=None,
         openapi_url=None,
     )
-    install_security(app, allowed_hosts=server.allowed_hosts)
+    install_security(
+        app, allowed_hosts=server.allowed_hosts, remote_admin=server.remote_admin
+    )
     app.state.boot = boot
 
     async def unavailable(request: Request) -> JSONResponse:

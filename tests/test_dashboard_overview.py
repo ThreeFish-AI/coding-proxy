@@ -458,6 +458,9 @@ def test_kpi_range_label_and_sub_lines(client: TestClient, tmp_path):
 # 每个 tier 是 [名字, { 模型: [mode, limit, 在途, 排队, 最近 10 秒排队峰值] }]
 _MC_PRELUDE = textwrap.dedent(
     r"""
+    // 页面里 apiFetch 给 /api/ 请求附 admin token 头；harness 只关心 body，直接透传给 fetch 桩
+    function apiFetch(url, opts) { return fetch(url, opts); }
+    function warnIfNotPersisted() {}   // 写穿提示只走 console，harness 不关心
     const _status = (...tiers) => {
       const out = { tiers: [] };
       tiers.forEach(([name, models]) => {

@@ -236,8 +236,22 @@ def register_status_route(app: Any, router: Any) -> None:
         return result
 
 
+def _persist_concurrency(
+    app: Any, vendor_type: str, model: str, limit: int
+) -> dict[str, Any]:
+    """并行度写穿到 config.db 的 vendors section（#285）；不可写时只改内存."""
+    from .runtime_config import RuntimeConfigNotPersisted, persist_concurrency
+
+    try:
+        revision = persist_concurrency(app, vendor_type, model, limit)
+    except RuntimeConfigNotPersisted as exc:
+        logger.warning("concurrency write-through skipped: %s", exc.reason)
+        return {"persisted": False, "persist_error": exc.reason}
+    return {"persisted": True, "vendors_revision": revision}
+
+
 def register_concurrency_route(app: Any, router: Any) -> None:
-    """注册运行时并发限制调整路由."""
+    """注册运行时并发限制调整路由（同时写穿 config.db，重启后保持）."""
 
     @app.put("/api/concurrency")
     async def update_concurrency(request: Request) -> Response:
@@ -265,6 +279,8 @@ def register_concurrency_route(app: Any, router: Any) -> None:
         for tier in router.tiers:
             if tier.name == tier_name:
                 vendor = tier.vendor
+                if (denied := _require_runtime_write(request.app, request)) is not None:
+                    return denied
                 try:
                     vendor.update_concurrency(model, limit)
                 except ValueError as exc:
@@ -279,7 +295,15 @@ def register_concurrency_route(app: Any, router: Any) -> None:
                     )
                 return Response(
                     content=json.dumps(
-                        {"ok": True, "tier": tier_name, "model": model, "limit": limit},
+                        {
+                            "ok": True,
+                            "tier": tier_name,
+                            "model": model,
+                            "limit": limit,
+                            **_persist_concurrency(
+                                request.app, tier_name, model, limit
+                            ),
+                        },
                         ensure_ascii=False,
                     ).encode(),
                     status_code=200,
@@ -358,19 +382,26 @@ def register_admin_routes(app: Any, router: Any) -> None:
             # 无 body 或非 JSON → 仅 reset（向后兼容）
             pass
 
-        # 重排序（如果指定）
+        # 重排序（如果指定）：与 /api/tier-order 同样写穿到 config.db 的 tiers
+        persisted: dict[str, Any] = {}
         if vendor_names is not None:
-            try:
-                if len(vendor_names) == 1:
-                    router.promote_vendor(vendor_names[0])
-                else:
-                    router.reorder_tiers(vendor_names)
-            except ValueError as exc:
+            names = (
+                [vendor_names[0]]
+                + [n for n in router.get_vendor_names() if n != vendor_names[0]]
+                if len(vendor_names) == 1
+                else vendor_names
+            )
+            if (invalid := _validate_tier_order(router, names)) is not None:
                 return json_error_response(
-                    400,
-                    error_type="invalid_request_error",
-                    message=str(exc),
+                    400, error_type="invalid_request_error", message=invalid
                 )
+            if (denied := _require_runtime_write(request.app, request)) is not None:
+                return denied
+            persisted = _persist_tier_order(request.app, names)
+            if len(vendor_names) == 1:
+                router.promote_vendor(vendor_names[0])
+            else:
+                router.reorder_tiers(vendor_names)
 
         # 全量 reset
         for tier in router.tiers:
@@ -385,6 +416,7 @@ def register_admin_routes(app: Any, router: Any) -> None:
         result: dict[str, Any] = {"status": "ok"}
         if vendor_names is not None:
             result["tier_order"] = router.get_vendor_names()
+            result.update(persisted)
 
         return Response(
             content=json.dumps(result, ensure_ascii=False).encode(),
@@ -393,11 +425,70 @@ def register_admin_routes(app: Any, router: Any) -> None:
         )
 
 
+def _validate_tier_order(router: Any, vendor_names: list[str]) -> str | None:
+    """与 ``router.reorder_tiers`` 同款校验（重复 / 未知 / 未覆盖），只校验不改顺序."""
+    try:
+        order = list(router.get_vendor_names())
+        if len(vendor_names) != len(set(vendor_names)):
+            seen: set[str] = set()
+            dups = [n for n in vendor_names if n in seen or seen.add(n)]  # type: ignore[func-returns-value]
+            raise ValueError(f"vendor 名称重复: {', '.join(dups)}")
+        unknown = [n for n in vendor_names if n not in order]
+        if unknown:
+            raise ValueError(
+                f"未知 vendor: {', '.join(unknown)}; 可用: {', '.join(sorted(order))}"
+            )
+        missing = set(order) - set(vendor_names)
+        if missing:
+            raise ValueError(f"缺少 vendor: {', '.join(sorted(missing))}")
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+def _require_runtime_write(app: Any, request: Request) -> Response | None:
+    """运行时调整现在会写穿到 config.db：远程管理面（#287）要求 admin token.
+
+    本机 loopback 访问沿用旧行为（无 token 也可写），与 ``/api/config`` 的口径不同：
+    这两个入口同时也是 CLI ``coding reset -v`` 的路径，不宜强制 token。
+    """
+    from .config_routes import _configured_token
+    from .security import RemoteAdminDenied, admin_surface_level, admin_token_matches
+
+    try:
+        level = admin_surface_level(request.scope, app)
+    except RemoteAdminDenied as exc:
+        return json_error_response(403, error_type="forbidden", message=str(exc))
+    if level == "token":
+        provided = request.headers.get("X-Coding-Proxy-Admin")
+        if not (provided and admin_token_matches(provided, _configured_token())):
+            return json_error_response(
+                401, error_type="admin_token_required", message="admin token required"
+            )
+    return None
+
+
+def _persist_tier_order(app: Any, vendor_names: list[str]) -> dict[str, Any]:
+    """写穿 tiers；不可写时退回只改内存，并在响应里说明."""
+    from .runtime_config import RuntimeConfigNotPersisted, persist_tier_order
+
+    try:
+        revision = persist_tier_order(app, vendor_names)
+    except RuntimeConfigNotPersisted as exc:
+        logger.warning("tier order write-through skipped: %s", exc.reason)
+        return {"persisted": False, "persist_error": exc.reason}
+    return {"persisted": True, "tiers_revision": revision}
+
+
 def register_tier_order_route(app: Any, router: Any) -> None:
-    """注册运行时 N-tier 链路顺序调整路由（纯重排序，不重置熔断器/配额守卫）."""
+    """注册运行时 N-tier 链路顺序调整路由（纯重排序，不重置熔断器/配额守卫）.
+
+    顺序同时写穿到 config.db 的 ``tiers`` section（#285），重启后保持。
+    """
 
     @app.put("/api/tier-order")
     async def update_tier_order(request: Request) -> Response:
+        app = request.app
         """替换整个 N-tier 链路顺序.
 
         JSON body: ``{"vendors": ["v1", "v2", ...]}``（需覆盖所有当前启用的 vendor）。
@@ -424,20 +515,32 @@ def register_tier_order_route(app: Any, router: Any) -> None:
                 message="requires non-empty 'vendors' list",
             )
         vendor_names = [str(v) for v in raw]
-        try:
-            router.reorder_tiers(vendor_names)
-        except ValueError as exc:
+        # 先校验再写穿：存储拒绝时运行时顺序不动（UI 据非 2xx 回滚到服务端顺序）
+        if (invalid := _validate_tier_order(router, vendor_names)) is not None:
             return json_error_response(
-                400, error_type="invalid_request_error", message=str(exc)
+                400, error_type="invalid_request_error", message=invalid
             )
+        if (denied := _require_runtime_write(app, request)) is not None:
+            return denied
+        persisted = _persist_tier_order(app, vendor_names)
+        router.reorder_tiers(vendor_names)
         return Response(
             content=json.dumps(
-                {"ok": True, "tier_order": router.get_vendor_names()},
+                {
+                    "ok": True,
+                    "tier_order": router.get_vendor_names(),
+                    **persisted,
+                },
                 ensure_ascii=False,
             ).encode(),
             status_code=200,
             media_type="application/json",
         )
+
+
+# Model Bind 由路由链的 _RouteExecutor 消费；只有走 /v1/messages 的客户端类别生效，
+# 透传通道（antigravity gateway / native api）的会话绑定是静默 no-op（#327）
+BINDABLE_CLIENT_CATEGORIES: frozenset[str] = frozenset({"cc", "pi"})
 
 
 def register_session_vendor_routes(app: Any, router: Any) -> None:
@@ -467,6 +570,8 @@ def register_session_vendor_routes(app: Any, router: Any) -> None:
                 error_type="invalid_request_error",
                 message="session_key is required",
             )
+        if (denied := await _reject_unbindable_session(app, session_key)) is not None:
+            return denied
         if model is not None and (not isinstance(model, str) or not model.strip()):
             return json_error_response(
                 400,
@@ -573,6 +678,34 @@ def register_session_vendor_routes(app: Any, router: Any) -> None:
             status_code=200,
             media_type="application/json",
         )
+
+
+async def _reject_unbindable_session(app: Any, session_key: str) -> Response | None:
+    """会话只来自透传通道（usage_log 里无 cc / pi 记录）时拒绝 Model Bind.
+
+    运行时绑定只被路由链消费，对透传会话是静默 no-op；此前返回 200 让人以为已生效。
+    无用量记录的会话（尚未发请求的新会话）不拒绝，保持原有行为。
+    """
+    logger_obj = getattr(app.state, "token_logger", None)
+    query = getattr(logger_obj, "query_session_categories", None)
+    if query is None:
+        return None
+    try:
+        categories = await query(session_key)
+    except Exception as exc:  # 查询失败不阻断绑定（与记账路径同款降级）
+        logger.warning("session categories lookup failed: %s", type(exc).__name__)
+        return None
+    if categories and not set(categories) & BINDABLE_CLIENT_CATEGORIES:
+        return json_error_response(
+            422,
+            error_type="invalid_request_error",
+            message=(
+                "model bind is not supported for passthrough sessions "
+                f"(client: {', '.join(categories)}); it only applies to routed "
+                "clients (Claude Code / PI)"
+            ),
+        )
+    return None
 
 
 def register_reauth_routes(app: Any, reauth_coordinator: Any) -> None:
