@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,6 +16,8 @@ def _make_store(data: dict | None = None) -> TokenStoreManager:
     store = TokenStoreManager()
     store._data = data or {}
     store.load = MagicMock()  # 阻止从磁盘读取覆盖 _data
+    # set/remove 写前重读磁盘（#284）：这里让「磁盘」就是内存快照本身
+    store._read_disk = MagicMock(side_effect=lambda: dict(store._data))
     store.save = MagicMock()  # 阻止写磁盘
     return store
 
@@ -498,3 +501,152 @@ async def test_github_login_fallback_without_complete_uri():
     mock_wb.open.assert_called_once_with("https://github.com/login/device")
     assert tokens.access_token == "ghp_fallback"
     await prov.close()
+
+
+# ── vendors 列表格式 / 托管启动（#282） ─────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_vendors_list_format_triggers_login(tmp_path: Path):
+    """vendors 列表格式（非 legacy flat）下，启用的 copilot / antigravity 无凭证时同样触发登录."""
+    from coding.proxy.cli import _auto_login_if_needed
+
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text(
+        "vendors:\n"
+        "  - vendor: copilot\n"
+        "    enabled: true\n"
+        "  - vendor: antigravity\n"
+        "    enabled: true\n"
+    )
+
+    gh = AsyncMock()
+    gh.needs_login.return_value = True
+    gh.login.return_value = ProviderTokens(access_token="ghp_new")
+    google = AsyncMock()
+    google.needs_login.return_value = True
+    google.login.return_value = ProviderTokens(
+        access_token="goog_access", refresh_token="goog_refresh"
+    )
+    store = _make_store()
+
+    with (
+        patch(
+            "coding.proxy.auth.providers.github.GitHubDeviceFlowProvider",
+            return_value=gh,
+        ),
+        patch(
+            "coding.proxy.auth.providers.google.GoogleOAuthProvider",
+            return_value=google,
+        ) as google_cls,
+        patch("coding.proxy.auth.store.TokenStoreManager", return_value=store),
+    ):
+        await _auto_login_if_needed(cfg_file)
+
+    gh.login.assert_awaited_once()
+    google.login.assert_awaited_once()
+    assert store._data["github"]["access_token"] == "ghp_new"
+    assert store._data["google"]["refresh_token"] == "goog_refresh"
+    # antigravity 条目未配 client_id/secret → 回退 auth 段的公开凭据
+    kwargs = google_cls.call_args.kwargs
+    assert kwargs["client_id"] and kwargs["client_secret"]
+
+
+@pytest.mark.asyncio
+async def test_vendors_list_skips_when_secret_configured(tmp_path: Path):
+    """vendors 条目自带凭证时不触发 OAuth（与 legacy 字段口径一致）."""
+    from coding.proxy.cli import _auto_login_if_needed
+
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text(
+        "vendors:\n"
+        "  - vendor: copilot\n"
+        "    enabled: true\n"
+        "    github_token: ghp_from_config\n"
+        "  - vendor: antigravity\n"
+        "    enabled: true\n"
+        "    refresh_token: rt_from_config\n"
+    )
+    with (
+        patch("coding.proxy.auth.providers.github.GitHubDeviceFlowProvider") as gh_cls,
+        patch("coding.proxy.auth.providers.google.GoogleOAuthProvider") as google_cls,
+    ):
+        await _auto_login_if_needed(cfg_file)
+    gh_cls.assert_not_called()
+    google_cls.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_non_interactive_startup_skips_login(tmp_path: Path):
+    """stdin 非 TTY（托管启动）：整体跳过自动登录，不构造 provider、不写 store."""
+    from coding.proxy.cli import _auto_login_if_needed
+
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text("vendors:\n  - vendor: copilot\n    enabled: true\n")
+    with (
+        patch("coding.proxy.auth.providers.github.GitHubDeviceFlowProvider") as gh_cls,
+        patch("coding.proxy.cli.auth_commands._build_token_store") as build,
+    ):
+        await _auto_login_if_needed(cfg_file, interactive=False)
+    gh_cls.assert_not_called()
+    build.assert_not_called()
+
+
+# ── tokens.json 原子写与多进程合并（#284） ─────────────────────────
+
+
+def test_token_store_set_merges_disk_updates(tmp_path: Path):
+    """server 持有过期快照时 set() 不得把 CLI 写入的其他 provider 覆盖回旧值."""
+    from coding.proxy.auth.store import TokenStoreManager
+
+    path = tmp_path / "tokens.json"
+    server = TokenStoreManager(store_path=path)
+    server.load()  # 空文件
+
+    cli = TokenStoreManager(store_path=path)
+    cli.set("github", ProviderTokens(access_token="ghp_cli_new"))
+
+    # server 对 google 做 reauth：github 必须保留 CLI 写入的新值
+    server.set("google", ProviderTokens(access_token="a", refresh_token="r"))
+    disk = json.loads(path.read_text())
+    assert disk["github"]["access_token"] == "ghp_cli_new"
+    assert disk["google"]["refresh_token"] == "r"
+    assert server.get("github").access_token == "ghp_cli_new"
+
+
+def test_token_store_remove_respects_disk_deletion(tmp_path: Path):
+    """磁盘上已被其他进程登出的 provider，remove() 不再凭内存快照写回。"""
+    from coding.proxy.auth.store import TokenStoreManager
+
+    path = tmp_path / "tokens.json"
+    store = TokenStoreManager(store_path=path)
+    store.set("github", ProviderTokens(access_token="ghp"))
+    store.set("google", ProviderTokens(access_token="g"))
+    # 另一进程登出 github
+    other = json.loads(path.read_text())
+    other.pop("github")
+    path.write_text(json.dumps(other))
+    store.remove("github")
+    assert set(json.loads(path.read_text())) == {"google"}
+
+
+def test_token_store_file_mode_0600_and_atomic(tmp_path: Path, monkeypatch):
+    """落盘文件 0600，且经 os.replace 原子替换（不残留临时文件）。"""
+    import os
+    import stat
+
+    from coding.proxy.auth.store import TokenStoreManager
+
+    path = tmp_path / "nested" / "tokens.json"
+    store = TokenStoreManager(store_path=path)
+    replaced: list[tuple[str, str]] = []
+    real_replace = os.replace
+    monkeypatch.setattr(
+        os,
+        "replace",
+        lambda a, b: (replaced.append((str(a), str(b))), real_replace(a, b)),
+    )
+    store.set("github", ProviderTokens(access_token="ghp"))
+    assert replaced and replaced[0][1] == str(path)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert [p.name for p in path.parent.iterdir()] == ["tokens.json"]
