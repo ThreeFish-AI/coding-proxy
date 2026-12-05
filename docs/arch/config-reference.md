@@ -202,6 +202,8 @@
 - 槽位满时新请求按 FIFO 顺序排队，直到任一在途请求释放槽位才被唤醒。
 - 429 重试期间持续占用槽位（重试视为同一请求的延续）。
 - 顶层 `concurrency` 字段缺省为 `None` → 转发至 `ZhipuConfig` 时回退默认值 `default=3`；如需完全关闭限流，可在 `ZhipuConfig` 构造层显式置 `null`（一般无需操作）。
+- `models` 中显式配置的模型在启动时预建槽位：不必等首个请求就出现在 Overview 的 Model Calling 实时状态里（`limit=N, in_use=0`）；未显式配置的模型仍在首个请求到达时惰性创建。
+- 编辑入口两处、同一份数据：Config → Vendors › `<vendor>` › Model Mapping 子页签每条规则的 target 带「Concurrency」列（留空 = 沿用 `default`，单元格显示「默认 N」），与 Overview Model Calling 的内联编辑读写同一 `models` map。无并发配置的 vendor（anthropic 等 monitor 模式）没有这一列，并发不受限。
 
 ---
 
@@ -252,13 +254,14 @@
 | --------------------------- | ----- | -------------------------------------------------- |
 | `vendor`                    | str   | 供应商名称                                         |
 | `model`                     | str   | 实际模型名                                         |
+| `label`                     | str   | 展示名（默认空）：Model Bind 下拉以此显示，空则回落内置目录 label 或 model 名 |
 | `online`                    | bool  | 下线开关（默认 `true`）：`false` 后该模型不进 Model Bind 下拉、不可新绑定；已绑会话保留并继续由归属 vendor 优先承接，成本照常计价 |
 | `input_cost_per_mtok`       | float | 输入 Token 单价（$/百万 token，支持 `$`/`¥` 前缀） |
 | `output_cost_per_mtok`      | float | 输出 Token 单价                                    |
 | `cache_write_cost_per_mtok` | float | 缓存创建 Token 单价                                |
 | `cache_read_cost_per_mtok`  | float | 缓存读取 Token 单价                                |
 
-写入边界：pricing 行**不可删除**——任何 (vendor, model) 行消失（删除、改名、「恢复默认」丢行）的保存一律拒绝（错误只带条数不回显值）；退役模型请置 `online: false`。`config import` 整体替换不在其限。已保存行的 vendor/model 在 Config 页只读。native 系 vendor（zhipu/minimax/kimi/doubao/xiaomi/alibaba）的 pricing 行同时是 Model Bind 目录的派生来源：配价即入下拉，无需等发版补内置目录（见 [session-model-bind.md](session-model-bind.md)）。
+写入边界：pricing 行**不可删除**——任何 (vendor, model) 行消失（删除、改名、「恢复默认」丢行）的保存一律拒绝（错误只带条数不回显值）；退役模型请置 `online: false`。`config import` 整体替换不在其限。已保存行的 vendor/model 在 Config 页只读。vendor 在激活链且 model 以其原生前缀族开头的 pricing 行（anthropic 的 `claude-*` 与 native 系 vendor）同时是 Model Bind 目录的派生来源：配价即入下拉，无需等发版补内置目录（见 [session-model-bind.md](session-model-bind.md)）。
 
 ---
 
@@ -383,7 +386,7 @@ env var（运行时） > 存储的显式字段（Dashboard / CLI 配置） > Pyd
 | --- | --- | --- | --- |
 | `policies` | `list[SessionPolicy]` | `[]` | 配置态 Session 路由策略，按序求值首次命中生效（存量键：`name`/`match.session_keys`/`tiers`，注释见 `config.default.yaml`） |
 | `policies.*.model` | `str \| null` | `null` | 会话级模型覆盖：非空时该 Session 的后续请求体 `model` 统一改写为此值（逐请求生效，在途请求不受影响） |
-| `bindable_models` | `list[BindableModel]` | claude 三档 | 可绑定模型显式定制层：下拉选项为其与「内置 vendor 目录 ∪ pricing 行（native vendor）」（按激活 vendor 过滤）的合成结果；空清单 = 整体关闭模型绑定（含内置目录与 pricing 派生条目） |
+| `bindable_models` | `list[BindableModel]` | claude 三档 | 可绑定模型显式定制层：下拉选项为其与「内置 vendor 目录 ∪ pricing 行」（按激活 vendor 过滤）的合成结果；空清单 = 不做定制（内置目录与 pricing 派生条目照常生效），关闭某模型的绑定用条目 `exclude: true` 或不激活对应 vendor |
 | `bindable_models.*.label` | `str` | — | UI 显示名，清单内唯一，非空 |
 | `bindable_models.*.model` | `str` | — | 覆盖目标模型名，清单内唯一，非空 |
 | `bindable_models.*.tiers` | `list[str]` | `[]` | 绑定后优先承接的 vendor（链头），其后按订阅状态顺序回退；同名覆盖内置条目时留空继承内置归属值，纯自定义条目留空 = 链头沿用当前 tier 顺序 |
@@ -392,7 +395,7 @@ env var（运行时） > 存储的显式字段（Dashboard / CLI 配置） > Pyd
 
 ### 11.2 目录合成与 identity 规则
 
-下拉选项在 app 构建时合成（内置目录 ∪ pricing 行 ∪ 本清单，按 `model` 去重、config 覆盖 label/tiers、`exclude` 剔除）；pricing 派生条目仅取 native 系 vendor 且在激活链（label = model 名，tiers 归属该 vendor），`online: false` 的模型带 `offline` 标记——不进下拉与 PUT 校验，executor 链头解析与热切换迁移仍可见（已绑会话保留）。合成目录中 native 系 vendor 的模型自动获得 identity `model_mapping` 规则（pattern = target，custom 条目按归属 tiers 或原生前缀族归属），无需手工配置，防 `ModelMapper` default 静默改写。绑定语义为「归属 vendor 优先 + 同档回退」：归属 vendor 置于链头，其故障（429 / 529 / 额度用光 / 熔断）时按订阅状态顺序回退到其他 vendor 的同档模型（档位由 `model_mapping` 反查，查不到则等同 Default）；详见 [session-model-bind.md](session-model-bind.md)。
+下拉选项在 app 构建时合成（内置目录 ∪ pricing 行 ∪ 本清单，按 `model` 去重、config 覆盖 label/tiers、`exclude` 剔除）；pricing 派生条目取 vendor 在激活链且 model 以该 vendor 原生前缀族开头的行（tiers 归属该 vendor；anthropic 的 `claude-*` 配价即入下拉，copilot / antigravity 等无前缀族的 vendor 行不派生），label 优先级为 `bindable_models` 显式 label > pricing 行 `label` > 内置 label > model 名；下拉按归属 vendor 在激活链（订阅状态顺序）中的位次分组、组内版本降序；`online: false` 的模型带 `offline` 标记——不进下拉与 PUT 校验，executor 链头解析与热切换迁移仍可见（已绑会话保留）。合成目录中 native 系 vendor 的模型自动获得 identity `model_mapping` 规则（pattern = target，custom 条目按归属 tiers 或原生前缀族归属），无需手工配置，防 `ModelMapper` default 静默改写。绑定语义为「归属 vendor 优先 + 同档回退」：归属 vendor 置于链头，其故障（429 / 529 / 额度用光 / 熔断）时按订阅状态顺序回退到其他 vendor 的同档模型（档位由 `model_mapping` 反查，查不到则等同 Default）；详见 [session-model-bind.md](session-model-bind.md)。
 
 ## 12. antigravity_gateway — Antigravity 客户端透传配置
 
