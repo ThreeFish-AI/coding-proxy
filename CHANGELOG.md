@@ -2,6 +2,13 @@
 
 本文件基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 规范维护，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+> 本版主轴：Dashboard 表格列宽随容器按比例伸缩，大多数时候不再出现横向滚动条；截断单元格一律有 tooltip。
+
+- feat(dashboard): **表格列宽随容器收缩（水位填充）**：Config 页列表表与 Sessions 表的列宽 token 拆为「理想宽度」与「下限」（`--col-*` / `--col-*-min`，Sessions 同理，下限 = 表头实测宽）；新增纯函数 `fitColumnWidths` 按容器宽度拟合——各列按理想宽度比例缩放，触底的列钉在下限、余下列重新分配，Σ 不超过容器宽；`ConfigTab.fitColumns` 在每次渲染后与 `ResizeObserver` 中执行（Sessions 表复用同一函数）。效果：Models 页定价表从约 1130px 以下就出横向滚动条，降到约 870px（Σ表头下限）以内都无滚动条、表头无截断，列随浏览器宽度动态伸缩；只有容器窄于 Σ下限 才滚动。实测 `table-layout: fixed` 下 `<col>` / `<th>` 宽度含 `min()` / `max()` 会被浏览器当作 auto，纯 CSS 方案不可行，故走 JS；
+- fix(dashboard): **列宽变化后立即同步截断 tooltip**：`syncTruncTitles` 改为可指定范围（Config 根 / 任意表格容器），每次拟合后为溢出的单元格与表头补 `title`、不再溢出时撤掉，不再等悬停；Sessions 表同样走这条路径；
+
 ## [v0.6.18](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.18) - 2026-12-08
 
 > 本版主轴：Models 页按 vendor 拆成子页签，每个 vendor 一张独立定价表；Dashboard 全局的 vendor 展示名统一首字母大写。

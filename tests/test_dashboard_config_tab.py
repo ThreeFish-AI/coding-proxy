@@ -208,6 +208,32 @@ _HEADER_MIN_PX = {
 }
 
 
+def _min_tokens(html: str) -> dict[str, int]:
+    return {
+        k: int(v) for k, v in re.findall(r"--(?:col|s)-([a-z]+)-min: (\d+)px;", html)
+    }
+
+
+def test_sessions_table_cols_carry_fit_attributes(client: TestClient):
+    """Sessions 表 <col> 带 data-cap（理想宽度）/ data-min（下限），与 :root token 同值；
+    表格不再 min-width: max-content（列宽由 ConfigTab.fitColumns 按容器宽度拟合）."""
+    html = client.get("/dashboard").text
+    colgroup = html[html.index('<table class="session-table">') :]
+    colgroup = colgroup[: colgroup.index("</colgroup>")]
+    cols = re.findall(
+        r'<col data-cap="(\d+)" data-min="(\d+)" style="width:var\(--s-([a-z]+)\)">',
+        colgroup,
+    )
+    assert len(cols) == 11
+    tokens, mins = _width_tokens(html), _min_tokens(html)
+    for cap, mn, name in cols:
+        assert int(cap) == tokens[name] and int(mn) == mins[name]
+    assert ".session-table { min-width: max-content; }" not in html
+    assert "min-width: max-content" not in _CONFIG_CSS.read_text(encoding="utf-8")
+    assert "fitColumns" in _CONFIG_JS.read_text(encoding="utf-8")
+    assert "window.ConfigTab.fitColumns(sessionsWrap)" in html  # 内联脚本复用同一份算法
+
+
 def test_width_tokens_fit_headers(client: TestClient):
     tokens = _width_tokens(client.get("/dashboard").text)
     assert set(_HEADER_MIN_PX) <= set(tokens)
@@ -447,6 +473,20 @@ _NODE_HARNESS = textwrap.dedent(
     assert.deepStrictEqual(h.pricingVendorList([{ vendor: 'kimi' }, { vendor: 'zhipu' }], [], [{ vendor: 'new' }], ['anthropic', 'zhipu', 'kimi']), ['zhipu', 'kimi', 'new']);
     assert.deepStrictEqual(h.pricingVendorList([], [], [], ['anthropic', 'zhipu']), ['anthropic', 'zhipu']);
     assert.deepStrictEqual(h.pricingVendorList([{ vendor: 'b' }], [{ vendor: 'a' }], [{ vendor: 'c' }], []), ['b', 'a', 'c']);
+    // 表格列宽拟合（水位填充）：宽容器取理想宽度并向下取整；放不下按比例收缩，触底的列钉在下限、
+    // 余下列重新分配；Σ下限 > 容器时全部停在下限（表格宽于容器 → 横向滚动）
+    const spec = [{ cap: 240, min: 66 }, { cap: 96, min: 81 }, { cap: 88, min: 79 }, { cap: 128, min: 112 }];
+    assert.deepStrictEqual(h.fitColumnWidths(spec, 2000), [240, 96, 88, 128], 'wide: ideal widths');
+    assert.deepStrictEqual(h.fitColumnWidths(spec, 552), [240, 96, 88, 128], 'exactly Σ ideal');
+    const half = h.fitColumnWidths(spec, 400);  // 比例：240→174 96→70(触底 81) 88→64(触底 79) 128→93(触底 112)
+    assert.deepStrictEqual(half, [128, 81, 79, 112], 'pinned cols take their floor, the rest re-split the leftover');
+    const mid = h.fitColumnWidths(spec, 500);  // 全部在下限之上：纯按比例（240/552 最大），Σ 向下取整 ≤ 500
+    assert.ok(mid[0] > mid[3] && mid[3] > mid[1] && mid[1] > mid[2], 'proportional: ' + mid.join(','));
+    assert.ok(mid.reduce((a, b) => a + b, 0) <= 500 && mid.every((w, i) => w >= spec[i].min && w <= spec[i].cap));
+    assert.deepStrictEqual(h.fitColumnWidths(spec, 300), [66, 81, 79, 112], 'below Σ floors: every col at its floor');
+    assert.deepStrictEqual(h.fitColumnWidths([], 500), []);
+    assert.deepStrictEqual(h.fitColumnWidths([{ cap: 100, min: 0 }, { cap: 100, min: 0 }], 99), [49, 50], 'rounding never exceeds the budget: the widest column gives back 1px');
+    assert.deepStrictEqual(h.fitColumnWidths([{ cap: 100, min: 0 }, { cap: 300, min: 0 }], 1000), [100, 300], "wider than Σ ideal: columns stop at their ideal width");
     console.log('ok');
     """
 )
@@ -1103,6 +1143,25 @@ _DOM_HARNESS = textwrap.dedent(
       assert.ok(root.querySelector('.cfg-detail-row .cfg-row[data-path="pricing.0.model"]'), 'error row is expanded in its tab');
       assert.ok(root.querySelector('.cfg-detail-row .cfg-err'), 'error text rendered under the field');
       net.put422 = null;
+      // 15a) 表格列宽拟合：<col> 带 data-cap / data-min（取自 :root token），fitColumns 按容器宽度写 px；
+      //      容器放不下时按比例收缩、触底列钉在下限；宽容器回到理想宽度
+      doc.documentElement = doc.body;  // colCaps 从 :root 读 token
+      win.getComputedStyle = function (el) { return { getPropertyValue: function (p) { return ({ '--col-order': '88px', '--col-order-min': '81px', '--col-vendor': '120px', '--col-vendor-min': '114px', '--col-model': '240px', '--col-model-min': '66px', '--col-currency': '104px', '--col-currency-min': '91px', '--col-bool': '88px', '--col-bool-min': '79px', '--col-price': '96px', '--col-price-min': '81px', '--col-actions': '128px', '--col-actions-min': '112px' })[p] || ''; } }; }
+      view = mkView([], pricing.slice());
+      await CT.refresh(true);
+      pill('pricing');
+      const cfgCols = () => Array.from(root.querySelectorAll('.ft-table-wrap[data-path="pricing"] col[data-cap]'));
+      assert.deepStrictEqual(cfgCols().map(c => [c.getAttribute('data-cap'), c.getAttribute('data-min')]), [['88', '81'], ['120', '114'], ['240', '66'], ['104', '91'], ['88', '79'], ['96', '81'], ['96', '81'], ['96', '81'], ['96', '81'], ['128', '112']]);
+      const pricingWrap = root.querySelector('.ft-table-wrap[data-path="pricing"]');
+      pricingWrap.clientWidth = 300;
+      CT.fitColumns(pricingWrap);
+      assert.deepStrictEqual(cfgCols().map(c => c.style.width), ['81px', '114px', '66px', '91px', '79px', '81px', '81px', '81px', '81px', '112px'], 'narrow: every column at its floor');
+      pricingWrap.clientWidth = 1300;
+      CT.fitColumns(pricingWrap);
+      assert.deepStrictEqual(cfgCols().map(c => c.style.width), ['88px', '120px', '240px', '104px', '88px', '96px', '96px', '96px', '96px', '128px'], 'wide: ideal widths, leftover goes to the fill column');
+      assert.ok(root.querySelector('.ft-table-wrap[data-path="pricing"] col.cfg-col-fill'));
+      delete win.getComputedStyle;
+
       // 15b) 历史「空 vendor 名」行归 Unassigned 页签（键为 ''），点击能切过去、URL 不带空段
       view = mkView([], pricing.slice().concat([{ vendor: '', model: 'legacy', input_cost_per_mtok: '$1.0' }]));
       await CT.refresh(true);
