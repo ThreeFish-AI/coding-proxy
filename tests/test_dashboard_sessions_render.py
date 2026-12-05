@@ -86,6 +86,7 @@ def test_sessions_render_non_cc_rows(client: TestClient, tmp_path):
                 "function shortId(",
                 "function sessionMetaLine(",
                 "function modelBindBindable(",
+                "function visibleSessions(",
                 "function renderSessionPage(",
             )
         )
@@ -97,7 +98,7 @@ def test_sessions_render_non_cc_rows(client: TestClient, tmp_path):
           { session_key: '01a23fbc-0331-7091-881e-593db28ff3d4', client_categories: 'pi', title: '' },
           { session_key: 'no-cat', client_categories: '', title: '' },
         ];
-        var sessionBindMap = {}, sessionBindableModels = [], sessionPage = 0, sessionPageSize = 12;
+        var sessionBindMap = {}, sessionBindableModels = [], sessionPage = 0, sessionPageSize = 12, sessionShowAux = false;
         var out;
         document.getElementById = (id) => id === 'sessions-tbody' ? { set innerHTML(v) { out = v; } } : { set textContent(v) {} };
         renderSessionPage();
@@ -128,6 +129,18 @@ def test_sessions_render_non_cc_rows(client: TestClient, tmp_path):
         var agDetail = out.slice(agDetailStart, out.indexOf('</tr>', agDetailStart));
         assert.ok(!agDetail.includes('>Device</div>'), agDetail);
         assert.ok(agDetail.includes('Client</div><div class="detail-value">antigravity'), agDetail);
+        // 辅助会话：默认隐藏、计数提示；开关打开后带「辅助」tag 显示
+        allSessions = [
+          { session_key: 'aux-1', client_categories: 'pi', title: '[分支命名] File: README.md', auxiliary: true },
+          { session_key: 'main-1', client_categories: 'pi', title: 'File: README.md', auxiliary: false },
+        ];
+        var info; document.getElementById = (id) => id === 'sessions-tbody' ? { set innerHTML(v) { out = v; } } : { set textContent(v) { if (id === 'page-info') info = v; } };
+        sessionPage = 0; renderSessionPage();
+        assert.ok(!out.includes('aux-1'), out);
+        assert.ok(info.includes('已隐藏 1 个辅助会话'), info);
+        sessionShowAux = true; renderSessionPage();
+        assert.ok(out.includes('aux-1') && out.includes('>辅助</span>'), out);
+        assert.ok(!info.includes('已隐藏'), info);
         console.log('SESSIONS_OK');
         """
         )
@@ -139,3 +152,39 @@ def test_sessions_render_non_cc_rows(client: TestClient, tmp_path):
     )
     assert result.returncode == 0, f"node harness failed:\n{result.stderr}"
     assert "SESSIONS_OK" in result.stdout
+
+
+def test_sessions_api_marks_auxiliary(tmp_path):
+    """API 层按标题族给 auxiliary 标记（db 层保持纯数据，避免 routing 逆向依赖）."""
+    import asyncio
+    from pathlib import Path
+
+    from coding.proxy.logging.db import TokenLogger
+
+    async def seed() -> TokenLogger:
+        tl = TokenLogger(Path(tmp_path) / "api.db")
+        await tl.init()
+        await tl.log(
+            vendor="zhipu", model_requested="m", model_served="m", session_key="aux"
+        )
+        await tl.log(
+            vendor="zhipu", model_requested="m", model_served="m", session_key="main"
+        )
+        await tl.set_session_title("aux", "[分支命名] File: README.md")
+        return tl
+
+    tl = asyncio.run(seed())
+    app = FastAPI()
+    app.state.token_logger = tl
+    register_dashboard_routes(app)
+    try:
+        data = (
+            TestClient(app, base_url="http://127.0.0.1:3392")
+            .get("/api/dashboard/sessions")
+            .json()
+        )
+    finally:
+        asyncio.run(tl.close())
+    sessions = {s["session_key"]: s for s in data["sessions"]}
+    assert sessions["aux"]["auxiliary"] is True
+    assert sessions["main"]["auxiliary"] is False

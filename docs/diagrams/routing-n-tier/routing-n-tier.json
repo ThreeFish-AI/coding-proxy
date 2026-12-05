@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "N-tier 链式路由：一次 /v1/messages 请求怎么选 vendor",
+    "locale": "zh-CN",
+    "output": "routing-n-tier.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/ThreeFish-AI/coding-proxy",
+      "provider": "github",
+      "revision": "b10fceca081cf130e22235cd6d380f6a8c0cebb8"
+    }
+  },
+  "components": [
+    { "id": "client", "type": "external", "label": "Client (Claude Code)", "sublabel": "Anthropic 协议客户端", "pos": [40, 300], "size": [150, 60] },
+    { "id": "router", "type": "backend", "label": "RequestRouter", "sublabel": "routing/router.py", "pos": [330, 285], "size": [150, 90], "sources": [{ "path": "src/coding/proxy/routing/router.py", "line": 32 }, { "path": "src/coding/proxy/server/routes.py", "line": 74 }] },
+    { "id": "g0", "type": "security", "label": "CB / Quota", "sublabel": "Tier 0 · Zhipu", "pos": [620, 90], "size": [150, 60], "sources": [{ "path": "src/coding/proxy/routing/tier.py", "line": 49 }] },
+    { "id": "g1", "type": "security", "label": "CB / Quota", "sublabel": "Tier 1 · Anthropic", "pos": [620, 230], "size": [150, 60], "sources": [{ "path": "src/coding/proxy/routing/tier.py", "line": 49 }] },
+    { "id": "g2", "type": "security", "label": "CB / Quota", "sublabel": "Tier 2 · GitHub Copilot", "pos": [620, 370], "size": [150, 60], "sources": [{ "path": "src/coding/proxy/routing/tier.py", "line": 49 }] },
+    { "id": "api0", "type": "cloud", "label": "GLM API", "sublabel": "Zhipu", "pos": [860, 90], "size": [150, 60] },
+    { "id": "api1", "type": "cloud", "label": "Anthropic API", "sublabel": "官方端点", "pos": [860, 230], "size": [150, 60] },
+    { "id": "api2", "type": "cloud", "label": "Copilot API", "sublabel": "GitHub", "pos": [860, 370], "size": [150, 60] },
+    { "id": "api3", "type": "cloud", "label": "Gemini API", "sublabel": "Tier 3 · Google Antigravity", "tag": "无门控 · 兜底", "pos": [860, 510], "size": [150, 60], "sources": [{ "path": "src/coding/proxy/routing/tier.py", "line": 35 }] }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "coding-proxy 进程内", "wraps": ["router", "g0", "g1", "g2"] }
+  ],
+  "connections": [
+    { "id": "client-in", "from": "client", "to": "router", "label": "POST /v1/messages", "variant": "emphasis" },
+    { "id": "router-g0", "from": "router", "to": "g0", "fromSide": "top", "toSide": "left", "via": [[405, 120]] },
+    { "id": "router-g1", "from": "router", "to": "g1", "fromSide": "right", "toSide": "left" },
+    { "id": "router-g2", "from": "router", "to": "g2", "fromSide": "right", "toSide": "left", "via": [[550, 330], [550, 400]] },
+    { "id": "pass0", "from": "g0", "to": "api0", "label": "✅ Pass", "variant": "emphasis" },
+    { "id": "pass1", "from": "g1", "to": "api1", "label": "✅ Pass", "variant": "emphasis" },
+    { "id": "pass2", "from": "g2", "to": "api2", "label": "✅ Pass", "variant": "emphasis" },
+    { "id": "fo0", "from": "g0", "to": "g1", "label": "❌ Blocked / API Error", "variant": "dashed", "fromSide": "bottom", "toSide": "top" },
+    { "id": "fo1", "from": "g1", "to": "g2", "label": "❌ Blocked / API Error", "variant": "dashed", "fromSide": "bottom", "toSide": "top" },
+    { "id": "fo2", "from": "g2", "to": "api3", "label": "🆘 Safety Net Downgrade", "variant": "dashed", "fromSide": "bottom", "toSide": "left" }
+  ],
+  "cards": [
+    { "dot": "violet", "title": "路由", "items": ["RequestRouter 按 tier 顺序逐级尝试，是所有 /v1/messages 请求的唯一入口"] },
+    { "dot": "amber", "title": "门控", "items": ["每个非末位 tier 挂 CircuitBreaker 与 QuotaGuard", "任一不放行或上游报错，即跳到下一 tier"] },
+    { "dot": "slate", "title": "兜底", "items": ["末位 tier 不挂门控（is_terminal）", "作为 Safety Net 接住全部降级流量"] }
+  ]
+}
