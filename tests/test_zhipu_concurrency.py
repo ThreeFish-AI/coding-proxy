@@ -175,6 +175,26 @@ class TestModelConcurrencyControllerLimited:
         ctrl = ModelConcurrencyController(ZhipuConcurrencyConfig(default=2))
         assert ctrl.mode == "limited"
 
+    def test_configured_models_pre_warm_slots(self) -> None:
+        """显式配置上限的模型预建槽位：无流量也出现在 diagnostics（Model Calling 实时状态）."""
+        ctrl = ModelConcurrencyController(
+            ZhipuConcurrencyConfig(default=2, models={"glm-5.3": 5})
+        )
+        diag = ctrl.get_diagnostics()
+        assert diag == {
+            "glm-5.3": {
+                "mode": "limited",
+                "in_use": 0,
+                "pending": 0,
+                "peak_pending_recent": 0,
+                "limit": 5,
+                "available": 5,
+            }
+        }
+
+    def test_monitor_mode_pre_warms_nothing(self) -> None:
+        assert ModelConcurrencyController(None).get_diagnostics() == {}
+
     @pytest.mark.asyncio
     async def test_lazy_slot_creation(self) -> None:
         ctrl = ModelConcurrencyController(ZhipuConcurrencyConfig(default=2))

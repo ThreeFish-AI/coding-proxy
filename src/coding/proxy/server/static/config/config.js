@@ -1279,7 +1279,45 @@
   function mappingDirtyFor(t) {
     if (activeOps(S.ops).some(function (k) { return k.indexOf('model_mapping.') === 0; })) return true;
     var shown = function (l) { return (l || []).filter(function (m) { return mappingShownIn(m, t); }); };
-    return !deepEqual(shown(S.work.model_mapping), shown(S.base.model_mapping));
+    return !deepEqual(shown(S.work.model_mapping), shown(S.base.model_mapping)) || concurrencyDirtyFor(t);
+  }
+  // Model Mapping 子页签的「并发度」列写的是 vendors.<t>.concurrency.models，一并算进该子页签的 dirty
+  function concurrencyDirtyFor(t) {
+    if (activeOps(S.ops).some(function (k) { return k.indexOf('vendors.' + t + '.concurrency.') === 0; })) return true;
+    return !deepEqual(perModelLimits(S.work.vendors, t), perModelLimits(S.base.vendors, t));
+  }
+  // 该 vendor 是否支持每模型并发度（注册表 vendors.*.concurrency 点名的 vendor）
+  function hasConcurrency(t) {
+    var sp = specFor('vendors.' + t + '.concurrency');
+    return !!(sp && (!sp.vendors || sp.vendors.indexOf(t) >= 0));
+  }
+  function perModelLimits(list, t) {
+    var v = findVendor(list, t), c = v && v.concurrency;
+    return c && isObj(c.models) ? c.models : {};
+  }
+  function defaultConcurrency(t) {
+    var v = findVendor(S.work.vendors, t), d = v && v.concurrency && v.concurrency.default;
+    if (d === undefined) d = dflt('vendors.*.concurrency.default');
+    return d === undefined || d === null ? 3 : d;
+  }
+  // 并发度字段：读写 vendors.<vendor>.concurrency.models[target]；清空即删键（回落 vendor 默认）
+  function concurrencyField(vendor, target) {
+    var sp = clone(specFor('vendors.' + vendor + '.concurrency.models')) || {};
+    Object.assign(sp, {
+      path: 'vendors.' + vendor + '.concurrency.models.' + target, label: 'Concurrency', widget: 'number', min: 1, max: 20,
+      description: '该 target 模型的并发上限（映射后模型名）；留空沿用 ' + prettyName(vendor) + ' 的默认并行度 ' + defaultConcurrency(vendor) + '。与 Overview 的 Model Calling 内联编辑同一份数据',
+    });
+    return { spec: sp, bind: {
+      path: sp.path,
+      get: function () { var v = perModelLimits(S.work.vendors, vendor)[target]; return v === undefined ? null : v; },
+      set: function (v) {
+        var w = findVendor(S.work.vendors, vendor), b = findVendor(S.base.vendors, vendor);
+        if (!w) return;
+        var parts = ['concurrency', 'models', target];
+        if (v === null || v === undefined || v === '') delIn(w, parts, b); else setIn(w, parts, v);
+        changed();
+      },
+    } };
   }
   function errorAt(prefix) {
     return S.errors.some(function (e) { var p = locToPath(e.loc); return p === prefix || p.indexOf(prefix + '.') === 0; });
@@ -1493,6 +1531,18 @@
       fields: function (i) { return itemFields(['model_mapping'], i, ['pattern', 'target', 'is_regex', 'vendors']); },
       blank: function () { return { pattern: '', target: '', is_regex: false, vendors: vendor ? [vendor] : [] }; },
     };
+    // 支持每模型并发度的 vendor：每条规则的 target 多一列「并发度」（留空 = 沿用 vendor 默认）
+    if (vendor && hasConcurrency(vendor)) {
+      o.cols.push({ label: 'Concurrency', w: '--col-bool', text: function (r) {
+        var v = perModelLimits(S.work.vendors, vendor)[r.target];
+        return v === undefined ? '默认 ' + defaultConcurrency(vendor) : String(v);
+      } });
+      var baseFields = o.fields;
+      o.fields = function (i) {
+        var target = (S.work.model_mapping[i] || {}).target;
+        return baseFields(i).concat(target ? [concurrencyField(vendor, target)] : []);
+      };
+    }
     if (vendor) {
       o.filter = function (r) { return mappingShownIn(r, vendor); };
       o.before = [h('p', { class: 'cfg-note', text: '只列作用域为 All 或点名 ' + prettyName(vendor) + ' 的规则（与全局 Model Mapping 同一份数据，原位编辑）；新规则默认作用域为 ' + prettyName(vendor) + '。' })];
@@ -1529,7 +1579,7 @@
         onclick: function () { goPill('pricing', v); },
       });
     })));
-    var before = [h('p', { class: 'cfg-note', text: '每个 vendor 一个子页签，表内只列 ' + modelTabLabel(cur) + ' 的定价。单价单位为每百万 token；修改后历史用量成本按新价格重算。行序即表内顺序，可拖拽或用 ↑ / ↓ 调整。定价行不可删除：退役模型请下线（不进 Model Bind 下拉，已绑会话保留，成本照常计价）；下线按模型名匹配 Model Bind 目录，忽略日期快照后缀与 . / - 写法差异，同名模型任一行下线即下线。' })];
+    var before = [h('p', { class: 'cfg-note', text: '每个 vendor 一个子页签，表内只列 ' + modelTabLabel(cur) + ' 的定价。单价单位为每百万 token；修改后历史用量成本按新价格重算。行序即表内顺序，可拖拽或用 ↑ / ↓ 调整。Label 是 Model Bind 下拉的展示名，留空回落内置 label 或 model 名；本 vendor 原生模型配价后即进 Model Bind 下拉。定价行不可删除：退役模型请下线（不进 Model Bind 下拉，已绑会话保留，成本照常计价）；下线按模型名匹配 Model Bind 目录，忽略日期快照后缀与 . / - 写法差异，同名模型任一行下线即下线。' })];
     if (fresh.length && !S.readonly) {
       before.push(banner('info', '包内默认定价中有 ' + fresh.length + ' 行不在已保存的定价表中（定价表已覆盖默认值，不会自动合入；合并后各归其 vendor 子页签）',
         [btn('合并', function () { S.work.pricing = (S.work.pricing || []).concat(clone(fresh)); changed(); rerender(); }, 'cfg-btn-sm')]));
@@ -1577,6 +1627,7 @@
       cols: [
         { label: 'Vendor', w: '--col-vendor', text: function (r) { return prettyName(r.vendor); } },
         { label: 'Model', w: '--col-model', mono: true, text: function (r) { return r.model; } },
+        { label: 'Label', w: '--col-name', text: function (r) { return r.label || '–'; } },
         { label: 'Currency', w: '--col-currency', text: entryCurrency },
         { label: 'Status', w: '--col-bool', text: function (r) { return r.online === false ? 'Offline' : 'Online'; } },
         { label: 'Input', w: '--col-price', mono: true, text: price(PRICE_FIELDS[0]) },
@@ -1597,10 +1648,12 @@
             changed();
           },
         };
-        var baseFields = itemFields(['pricing'], i, ['vendor', 'model']);
+        var baseFields = itemFields(['pricing'], i, ['vendor', 'model', 'label']);
+        // 已保存行的 vendor / model 锁定（identity 键，pricing 行不可删除）；label 可改
+        var keys = ['vendor', 'model', 'label'];
         if (savedRow(i)) {
           baseFields = baseFields.map(function (f, k) {
-            return { spec: f.spec, bind: f.bind, row: function (b) { return field(spec('pricing.*.' + ['vendor', 'model'][k]), b, true); } };
+            return keys[k] === 'label' ? f : { spec: f.spec, bind: f.bind, row: function (b) { return field(spec('pricing.*.' + keys[k]), b, true); } };
           });
         }
         return baseFields.concat([{ spec: curSpec, bind: cur }], PRICE_FIELDS.map(function (f) {
@@ -1614,7 +1667,7 @@
           };
         }));
       },
-      blank: function () { return { vendor: cur || '', model: '', input_cost_per_mtok: '$0.0', output_cost_per_mtok: '$0.0', cache_write_cost_per_mtok: '$0.0', cache_read_cost_per_mtok: '$0.0' }; },
+      blank: function () { return { vendor: cur || '', model: '', label: '', input_cost_per_mtok: '$0.0', output_cost_per_mtok: '$0.0', cache_write_cost_per_mtok: '$0.0', cache_read_cost_per_mtok: '$0.0' }; },
     }));
   };
 

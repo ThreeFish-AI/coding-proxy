@@ -33,7 +33,8 @@ from ..config.session_policy import BindableModel
 
 logger = logging.getLogger(__name__)
 
-# 走共享 ModelMapper 的 native 系 vendor（identity 规则只对这类 vendor 合成）
+# 走共享 ModelMapper 的 native 系 vendor（identity 规则只对这类 vendor 合成；
+# pricing 行派生进目录的范围另按 NATIVE_MODEL_PREFIXES 判定）
 _NATIVE_MAPPER_VENDORS = frozenset(
     {"zhipu", "minimax", "kimi", "doubao", "xiaomi", "alibaba"}
 )
@@ -170,12 +171,18 @@ def compose_bindable_catalog(
     - config 清单为空 = 不做定制，目录仍为「内置目录（按激活 vendor 过滤）
       ∪ pricing 派生条目」；关闭绑定请用条目的 ``exclude=True`` 逐个剔除，
       或不激活对应 vendor（不再有「空清单即禁用」的陷阱语义）
-    - 排序：按模型名解析的版本号降序（越新越靠前），同版本保持内置目录
-      / pricing / config 的合成顺序；解析不出版本号的排最后
-    - pricing 行仅取 native vendor（``_NATIVE_MAPPER_VENDORS``）且在激活链：
-      配价即入目录（派生条目 label = model 名，tiers 归属该 vendor，自动获得
-      identity 映射规则），填补内置目录滞后于上游新型号的缺口；按 (vendor,
+    - 排序：先按归属 vendor 在激活链（``active_vendor_names``，即订阅状态的
+      vendor 顺序）中的位次分组，组内按模型名解析的版本号降序（越新越靠前），
+      同版本保持合成顺序；归属 vendor 不在链上（中继条目）与无归属的
+      custom 条目排最后，解析不出版本号的在组内排最后
+    - pricing 行取 vendor 在激活链且 model 以该 vendor 原生前缀族
+      （``NATIVE_MODEL_PREFIXES``）开头的行：配价即入目录（派生条目
+      tiers 归属该 vendor），填补内置目录滞后于上游新型号的缺口；copilot /
+      antigravity 等无前缀族的 vendor 行记的是上游回报名，不派生。按 (vendor,
       model) 精确去重，与内置/config 同名时让位
+    - label 优先级：config 显式 label > pricing 行 ``label``（按 :func:`offline_key`
+      归一后与目录条目互配，日期快照别名行的 label 同样生效）> 内置目录
+      label > model 名；pricing label 留空即回落
     - 下线以 model 为粒度：同名模型任一 pricing 行 ``online: false`` 即视为
       下线（模型名按 :func:`offline_key` 归一后比对，pricing 行的日期快照后缀
       ``-20251001`` 与 ``.``/``-`` 写法差异不影响匹配），条目带 ``offline: true``
@@ -196,12 +203,16 @@ def compose_bindable_catalog(
     # (vendor, model) 精确匹配、保持配置顺序
     priced_online: dict[str, bool] = {}
     priced_rows: list[tuple[str, str]] = []
+    priced_labels: dict[str, str] = {}
     seen_rows: set[tuple[str, str]] = set()
     for row in priced or ():
         vendor, model = str(row.vendor), str(row.model)
         online = bool(getattr(row, "online", True))
         key = offline_key(model)
         priced_online[key] = priced_online.get(key, True) and online
+        label = str(getattr(row, "label", "") or "").strip()
+        if label:
+            priced_labels.setdefault(key, label)
         if (vendor, model) not in seen_rows:
             seen_rows.add((vendor, model))
             priced_rows.append((vendor, model))
@@ -234,7 +245,8 @@ def compose_bindable_catalog(
         if e.model in merged:
             continue
         merged[e.model] = {
-            "label": _claim_label(e.label, e.model, e.vendor),
+            "label": priced_labels.get(offline_key(e.model))
+            or _claim_label(e.label, e.model, e.vendor),
             "model": e.model,
             "tiers": list(e.tiers),
             "vendor": e.vendor,
@@ -242,12 +254,16 @@ def compose_bindable_catalog(
         order.append(e.model)
 
     for vendor, model in priced_rows:
-        if vendor not in _NATIVE_MAPPER_VENDORS or vendor not in active_set:
+        prefixes = NATIVE_MODEL_PREFIXES.get(vendor)
+        if vendor not in active_set or not prefixes:
+            continue
+        if not model.startswith(prefixes):
             continue
         if model in merged:
             continue
         merged[model] = {
-            "label": _claim_label(model, model, vendor),
+            "label": priced_labels.get(offline_key(model))
+            or _claim_label(model, model, vendor),
             "model": model,
             "tiers": [vendor],
             "vendor": vendor,
@@ -284,13 +300,18 @@ def compose_bindable_catalog(
         if not priced_online.get(offline_key(str(entry["model"])), True):
             entry["offline"] = True
 
-    # 稳定排序：版本号新的靠前，解析不出版本号的保持原相对顺序排最后
-    def _key(e: dict[str, Any]) -> tuple[int, tuple[int, int]]:
-        v = model_version(str(e["model"]))
-        # tuple 比较不支持 None，用「有无版本」作首位；reverse 后无版本者排最后
-        return (1 if v else 0, v or (0, 0))
+    # 稳定排序：按归属 vendor 在激活链中的位次分组，组内版本号新的靠前，
+    # 解析不出版本号的保持原相对顺序排组内最后
+    rank = {v: i for i, v in enumerate(active)}
 
-    catalog.sort(key=_key, reverse=True)
+    def _key(e: dict[str, Any]) -> tuple[int, int, int, int]:
+        owners = [str(t) for t in e.get("tiers", []) if t]
+        group = rank.get(owners[0] if owners else "", len(active))
+        v = model_version(str(e["model"]))
+        # 无版本者排组内最后：版本位取 0，再以「有无版本」区分
+        return (group, 0 if v else 1, -(v[0] if v else 0), -(v[1] if v else 0))
+
+    catalog.sort(key=_key)
     return catalog
 
 

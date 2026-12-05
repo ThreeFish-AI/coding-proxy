@@ -937,6 +937,48 @@ _DOM_HARNESS = textwrap.dedent(
         added.closest('.cfg-detail-row').querySelector('.cfg-row').getAttribute('data-path') === 'model_mapping.3.pattern',
         'focus must land in the newly added row, not an already expanded one');
 
+      // 10c) Model Mapping 子页签的「并发度」列：只有注册表点名 concurrency 的 vendor 才有；读写 vendors.<t>.concurrency.models[target]，清空删键回落默认
+      view = mkView([], pricing.slice());
+      view.values.model_mapping = [
+        { pattern: 'P1', target: 'glm-5.3', is_regex: false, vendors: ['zhipu'] },
+        { pattern: 'P2', target: 'glm-5.4', is_regex: false, vendors: [] },
+      ];
+      view.values.vendors = [{ vendor: 'zhipu', enabled: true, concurrency: { default: 2, models: { 'glm-5.4': 7 } } }, { vendor: 'anthropic', enabled: true }];
+      view.defaults.vendors = [{ vendor: 'zhipu', enabled: true, concurrency: { default: 2, models: { 'glm-5.4': 7 } } }, { vendor: 'anthropic', enabled: true }];
+      view.registry.fields = registry.concat([
+        { path: 'tiers', label: 'Tiers', widget: 'list', description: '链路', enum: ['zhipu', 'anthropic'] },
+        { path: 'vendors.*.concurrency', label: 'Concurrency', widget: 'optional_group', vendors: ['zhipu'], group: 'Concurrency', description: '并发' },
+        { path: 'vendors.*.concurrency.default', label: 'Default Limit', widget: 'number', vendors: ['zhipu'], group: 'Concurrency', description: '默认', min: 1, max: 20 },
+        { path: 'vendors.*.concurrency.models', label: 'Per-Model', widget: 'map', vendors: ['zhipu'], group: 'Concurrency', description: '按模型' },
+      ]);
+      await CT.refresh(true);
+      pill('vendors'); sub('zhipu'); sec('model_mapping');
+      let ths2 = Array.from(root.querySelectorAll('th')).map(t => t.textContent);
+      assert.ok(ths2.includes('Concurrency'), 'zhipu Model Mapping has a Concurrency column: ' + ths2.join('|'));
+      assert.ok(rows()[0].textContent.includes('默认 2'), 'unset target shows the vendor default');
+      assert.ok(rows()[1].textContent.includes('7'), 'configured target shows its limit');
+      assert.ok(!root.querySelector('.cfg-subpills .range-btn[data-vendor="zhipu"]').classList.contains('cfg-has-dot'));
+      rows()[0].click();
+      const concInp = root.querySelector('[data-path="vendors.zhipu.concurrency.models.glm-5.3"] input');
+      assert.ok(concInp && !concInp.disabled && concInp.getAttribute('type') === 'number', 'expanded row offers an editable Concurrency field');
+      concInp.value = '4'; concInp.dispatch('input');
+      assert.ok(rows()[0].textContent.includes('4') && !rows()[0].textContent.includes('默认 2'), 'cell reflects the edit');
+      rows()[0].click();  // 收起行触发整体重绘，页签圆点随之刷新
+      assert.ok(root.querySelector('.cfg-subpills .range-btn[data-vendor="zhipu"]').classList.contains('cfg-has-dot'), 'vendor sub-pill turns dirty');
+      assert.ok(root.querySelector('.cfg-subpills-3 .range-btn[data-sec="model_mapping"]').classList.contains('cfg-has-dot'), 'Model Mapping sub-tab carries a dirty dot');
+      rows()[0].click();  // 重新展开（DOM 已重建，重新取输入框）
+      assert.ok(rows()[0].textContent.includes('4'), 're-expanded row still shows the edit');
+      const concInp2 = root.querySelector('[data-path="vendors.zhipu.concurrency.models.glm-5.3"] input');
+      concInp2.value = ''; concInp2.dispatch('input');
+      assert.ok(rows()[0].textContent.includes('默认 2'), 'clearing falls back to the default');
+      rows()[0].click();
+      assert.ok(!root.querySelector('.cfg-subpills .range-btn[data-vendor="zhipu"]').classList.contains('cfg-has-dot'), 'no residual key: not dirty after clearing');
+      assert.ok(!root.querySelector('.cfg-subpills-3 .range-btn[data-sec="model_mapping"]').classList.contains('cfg-has-dot'), 'Model Mapping dot cleared too');
+      sub('anthropic');
+      if (root.querySelector('.cfg-subpills-3 .range-btn[data-sec="model_mapping"]')) sec('model_mapping');
+      ths2 = Array.from(root.querySelectorAll('th')).map(t => t.textContent);
+      assert.ok(!ths2.includes('Concurrency'), 'anthropic has no per-model concurrency: no column');
+
       // 11) 409 + 定向重载失败：不保留「已重新加载」承诺；重试仅重载冲突 section
       view = mkView([], pricing.slice());
       view.values.failover = { status_codes: [429] };
@@ -973,6 +1015,16 @@ _DOM_HARNESS = textwrap.dedent(
       const vInp = root.querySelector('.cfg-row[data-path="pricing.0.vendor"] input');
       assert.ok(vInp && vInp.disabled, 'saved row vendor is readonly');
       assert.ok(root.querySelector('.cfg-row[data-path="pricing.0.model"] input').disabled, 'saved row model is readonly');
+      // Label 列：空 label 显示占位，已保存行的 label 输入框可编辑（vendor / model 才锁定）
+      const ths = root.querySelectorAll('.cfg-body[data-path="pricing"] th').map(t => t.textContent);
+      assert.ok(ths.indexOf('Label') === ths.indexOf('Model') + 1, 'Label column sits right after Model: ' + ths.join('|'));
+      assert.ok(rows()[0].textContent.includes('–'), 'empty label renders a dash placeholder');
+      const labelInp = root.querySelector('.cfg-row[data-path="pricing.0.label"] input');
+      assert.ok(labelInp && !labelInp.disabled, 'saved row label is editable');
+      labelInp.value = 'X Model'; labelInp.dispatch('input');
+      assert.ok(rows()[0].textContent.includes('X Model'), 'label cell reflects the edit');
+      labelInp.value = ''; labelInp.dispatch('input');
+      assert.ok(rows()[0].textContent.includes('–'), 'clearing the label restores the dash');
       const priceInp = root.querySelector('.cfg-row[data-path="pricing.0.input_cost_per_mtok"] input');
       priceInp.value = '9.0'; priceInp.dispatch('input');
       root.querySelectorAll('.cfg-section-head .cfg-btn').find(b => b.textContent === '添加').click();

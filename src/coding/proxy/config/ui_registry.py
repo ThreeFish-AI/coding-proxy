@@ -377,7 +377,7 @@ REGISTRY: list[FieldSpec] = [
         "vendors.*.concurrency",
         "Concurrency",
         "optional_group",
-        "每模型并发限制；未设置时使用内置默认（每模型 3 个）",
+        "每模型并发限制；未设置时使用内置默认（每模型 3 个）；也可在 Vendors › Model Mapping 子页签按 target 逐条设置",
         vendors=["zhipu"],
         group="Concurrency",
     ),
@@ -447,6 +447,12 @@ REGISTRY: list[FieldSpec] = [
     ),
     _f("pricing.*.vendor", "Vendor", "text", "供应商名，对应用量表的供应商列"),
     _f("pricing.*.model", "Model", "text", "实际服务模型名"),
+    _f(
+        "pricing.*.label",
+        "Label",
+        "text",
+        "展示名，Model Bind 下拉以此显示；留空回落内置目录的 label 或 model 名",
+    ),
     _f(
         "pricing.*.input_cost_per_mtok",
         "Input",
