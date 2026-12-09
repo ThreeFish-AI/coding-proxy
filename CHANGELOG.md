@@ -2,6 +2,12 @@
 
 本文件基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 规范维护，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.6.22](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.22) - 2026-12-09
+
+> 本版主轴：Overview「订阅状态」的 Antigravity 行补上 Gemini 用量，不再只有 Claude+GPT。
+
+- fix(dashboard): **订阅状态 Antigravity 补 Gemini 窗口**：配额汇总端点 `retrieveUserQuotaSummary` 并非对所有账号都下发 Gemini 组（free-tier 实测只有 `Claude and GPT models` 一组），现缺组时回退 `fetchAvailableModels` 的模型级 `quotaInfo`，取 `gemini-*` 模型的最小剩余比例与最早重置时间合成单个「Gemini · 配额」窗口；回退失败只记日志，不影响已取到的分组窗口；
+
 ## [v0.6.21](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.21) - 2026-12-06
 
 > 本版主轴：Sessions 页默认折叠 harness 注入式辅助会话（会话命名 / 分支命名等），主对话不再被同标题的辅助调用混淆；中英 README 按实现校准，架构全景图换为 Archify 图。
