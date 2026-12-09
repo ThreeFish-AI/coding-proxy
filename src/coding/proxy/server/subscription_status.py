@@ -11,7 +11,10 @@
   ``v1internal:loadCodeAssist``（取订阅档位与 cloudaicompanionProject）
   + ``v1internal:retrieveUserQuotaSummary``（分组配额桶剩余比例）。
   UA 门控：请求必须带 Antigravity 客户端指纹（同
-  :mod:`..vendors.antigravity`），否则 403 或缺 Gemini 组。
+  :mod:`..vendors.antigravity`），否则 403。配额汇总并非对所有账号都下发
+  Gemini 组（free-tier 实测只有 Claude+GPT 组），缺组时回退
+  ``v1internal:fetchAvailableModels``，取 ``gemini-*`` 模型级 ``quotaInfo``
+  合成单个 Gemini 窗口（无窗口类别，只带剩余比例与重置时间）。
 - **Claude Code（Anthropic 订阅）**：纯透传不持有凭证，无主动通道；
   消费 :mod:`..routing.subscription_signals` 的被动快照（unified
   ratelimit 响应头旁路采集）。
@@ -60,6 +63,9 @@ _ZHIPU_QUOTA_PATH = "/api/monitor/usage/quota/limit"
 # config.antigravity_gateway.base_url 覆写）
 _AG_LOAD_CODE_ASSIST_URL = f"{_V1INTERNAL_BASE_URL}:loadCodeAssist"
 _AG_QUOTA_SUMMARY_PATH = "/v1internal:retrieveUserQuotaSummary"
+_AG_AVAILABLE_MODELS_PATH = "/v1internal:fetchAvailableModels"
+_AG_GEMINI_GROUP = "Gemini"
+_AG_GEMINI_MODEL_PREFIX = "gemini"
 
 # loadCodeAssist 结果（档位 + project）缓存时长：账号级事实，低频变化
 _AG_PROJECT_CACHE_TTL = 3600.0
@@ -327,10 +333,12 @@ class AntigravityUsageFetcher:
             )
 
         windows: list[dict[str, Any]] = []
+        has_gemini_group = False
         for group in data.get("groups") or []:
             if not isinstance(group, dict):
                 continue
             group_name = str(group.get("displayName") or "").strip()
+            has_gemini_group |= "gemini" in group_name.lower()
             for bucket in group.get("buckets") or []:
                 if not isinstance(bucket, dict):
                     continue
@@ -352,7 +360,62 @@ class AntigravityUsageFetcher:
                         "exhausted": bool(bucket.get("disabled")) or remaining <= 0,
                     }
                 )
+        if not has_gemini_group:
+            async with self._get_client() as client:
+                gemini = await self._fetch_gemini_model_quota(client, token, project)
+            if gemini is not None:
+                windows.append(gemini)
         return {"plan": plan or None, "windows": windows}
+
+    async def _fetch_gemini_model_quota(
+        self, client: httpx.AsyncClient, token: str, project: str
+    ) -> dict[str, Any] | None:
+        """配额汇总缺 Gemini 组时的回退：模型级 quotaInfo 合成单窗口.
+
+        ``gemini-*`` 模型共享同一份额度，取最小 remainingFraction（保守口径）
+        与最早 resetTime；quotaInfo 不带窗口类别，``window`` 置空由前端回退
+        label。回退失败只记日志，不影响已取到的分组窗口。
+        """
+        url = self._quota_summary_url.replace(
+            _AG_QUOTA_SUMMARY_PATH, _AG_AVAILABLE_MODELS_PATH
+        )
+        try:
+            data = await self._post_json(client, url, token, {"project": project})
+        except SubscriptionError as exc:
+            logger.warning("antigravity gemini model quota fallback skipped: %s", exc)
+            return None
+        remaining_min: float | None = None
+        reset_min: int | None = None
+        for name, info in (data.get("models") or {}).items():
+            if not str(name).lower().startswith(
+                _AG_GEMINI_MODEL_PREFIX
+            ) or not isinstance(info, dict):
+                continue
+            quota = info.get("quotaInfo")
+            if not isinstance(quota, dict):
+                continue
+            remaining = quota.get("remainingFraction")
+            if not _is_finite_number(remaining):
+                continue
+            remaining_min = (
+                min(remaining, remaining_min)
+                if remaining_min is not None
+                else float(remaining)
+            )
+            reset = _iso_to_epoch(quota.get("resetTime"))
+            if reset is not None:
+                reset_min = min(reset, reset_min) if reset_min is not None else reset
+        if remaining_min is None:
+            return None
+        return {
+            "id": _AG_GEMINI_MODEL_PREFIX,
+            "label": "配额",
+            "window": "",
+            "group": _AG_GEMINI_GROUP,
+            "used_percent": _clamp_percent((1.0 - remaining_min) * 100.0),
+            "reset_epoch": reset_min,
+            "exhausted": remaining_min <= 0,
+        }
 
 
 # ── 聚合服务 ──────────────────────────────────────────────────

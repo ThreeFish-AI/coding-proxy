@@ -57,8 +57,9 @@ Dashboard Overview ── GET /api/dashboard/subscriptions
 ### Antigravity（Google）— 主动查询
 
 - 两步：`POST cloudcode-pa.../v1internal:loadCodeAssist`（取 `currentTier.name` 档位 + `cloudaicompanionProject`，结果缓存 1h）→ `POST daily-cloudcode-pa.../v1internal:retrieveUserQuotaSummary`（body `{"project": ...}`）；
-- 响应：`groups[].buckets[]`，每桶 `remainingFraction`(0–1) + `resetTime`(ISO8601) + `window`(5h/weekly)，按模型族分组（Gemini / Claude+GPT 各自双窗口）；used = 1 − remaining。透出时 `window` 原样保留，`group` 取 `displayName` 的短名（去尾部 models、「and」缩成「+」，见 `_ag_group_label`），完整名称留在 `label`；
-- **UA 门控**：请求必须带 Antigravity 客户端指纹（`User-Agent: Antigravity/...` + `x-client-name: antigravity`，常量复用 `vendors/antigravity.py` 权威定义），否则 403 或缺 Gemini 组；
+- 响应：`groups[].buckets[]`，每桶 `remainingFraction`(0–1) + `resetTime`(ISO8601) + `window`(5h/weekly)，按模型族分组；used = 1 − remaining。透出时 `window` 原样保留，`group` 取 `displayName` 的短名（去尾部 models、「and」缩成「+」，见 `_ag_group_label`），完整名称留在 `label`；
+- **Gemini 组回退**：配额汇总并非对所有账号都下发 Gemini 组（2026-12-09 实测 free-tier 账号只有 `Claude and GPT models` 一组，换 UA 不变，去掉 UA 才 403）。缺组时追加调同 host 的 `v1internal:fetchAvailableModels`，`gemini-*` 模型共享同一 `models[].quotaInfo`（`remainingFraction` + `resetTime`，无 `bucketId`/`window`），取最小剩余比例与最早重置时间合成单个 Gemini 窗口（`id` 为 `gemini`、`window` 为空、`label` 为「配额」）；回退请求失败只记 warning，不影响已取到的分组窗口；
+- **UA 门控**：请求必须带 Antigravity 客户端指纹（`User-Agent: Antigravity/...` + `x-client-name: antigravity`，常量复用 `vendors/antigravity.py` 权威定义），否则 403；
 - 双 host 数据分裂：Gemini 组用量以 `daily-cloudcode-pa` 为准（配额查询 host 默认取 `antigravity_gateway` 的漂移敏感默认值，可经其 `base_url` 配置覆写）；
 - 凭证来源优先级：vendor 通道 token manager（reauth 热更新天然跟随）→ 回退 config + token store 合成独立 `GoogleOAuthTokenManager`（vendor 未进路由链路时，如仅用 IDE gateway 透传）。
 
@@ -85,5 +86,5 @@ Dashboard Overview ── GET /api/dashboard/subscriptions
 
 ## 测试锚点
 
-- [tests/test_subscription_status.py](../../tests/test_subscription_status.py)：unified 头解析（含大小写/畸形值/NaN/Infinity/钳制）、vendor 钩子旁路采集（流式+非流式）、两家 fetcher（MockTransport、双字段形态、403 门控、token 失效、缺 displayName / window 的容错、模型族短名）、服务 TTL/错误隔离、端点集成、token store 回退构建（含 enabled 口径与 gateway host 覆写）；
+- [tests/test_subscription_status.py](../../tests/test_subscription_status.py)：unified 头解析（含大小写/畸形值/NaN/Infinity/钳制）、vendor 钩子旁路采集（流式+非流式）、两家 fetcher（MockTransport、双字段形态、403 门控、token 失效、缺 displayName / window 的容错、模型族短名、缺 Gemini 组时的模型级回退与回退失败隔离）、服务 TTL/错误隔离、端点集成、token store 回退构建（含 enabled 口径与 gateway host 覆写）；
 - [tests/test_dashboard_subscription_card.py](../../tests/test_dashboard_subscription_card.py)：HTML 接线、XSS 转义静态检查、`SUB_META` 归并键与 `VendorType` 的一致性、内联渲染函数 Node vm 行为验证（三类行与行序、用量格语法与严重度、倒计时两种写法、分组与排序、档位去重、未知窗口类别与原型键名称回退、路由区只剩状态：正常、熔断、半开、限速中、配额超限、多条件并存、缺字段、订阅数据缺失降级、拖拽并发守卫、恶意档位名 / 模型族 / 窗口标签与 tier 名转义）、单行 CSS 约束的静态断言；拖拽状态机在最小假 DOM 上的 Node 行为验证（指针在列表外松开、多指重入、过期缓存补绘、PUT 失败回滚、键盘调整与焦点保持、迟到的状态快照不覆盖行序、按住期间行被重绘、重绘保留分区滚动位置）。

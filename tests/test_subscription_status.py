@@ -327,6 +327,107 @@ def test_ag_group_label_shortens_display_name(name: str, expected: str):
     assert _ag_group_label(name) == expected
 
 
+def _ag_3p_only_transport(state: dict, models_response=None) -> httpx.MockTransport:
+    """free-tier 形态：配额汇总只有 Claude+GPT 组，Gemini 只能走模型级回退."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        state.setdefault("calls", []).append(request.url.path)
+        if request.url.path.endswith(":loadCodeAssist"):
+            return httpx.Response(
+                200,
+                json={
+                    "currentTier": {"id": "free-tier", "name": "Antigravity"},
+                    "cloudaicompanionProject": "aicode-consumers",
+                },
+            )
+        if request.url.path.endswith(":retrieveUserQuotaSummary"):
+            return httpx.Response(
+                200,
+                json={
+                    "groups": [
+                        {
+                            "displayName": "Claude and GPT models",
+                            "buckets": [
+                                {
+                                    "bucketId": "3p-5h",
+                                    "window": "5h",
+                                    "remainingFraction": 1.0,
+                                }
+                            ],
+                        }
+                    ]
+                },
+            )
+        if request.url.path.endswith(":fetchAvailableModels"):
+            assert request.url.host == "daily-cloudcode-pa.googleapis.com"
+            if models_response is None:
+                return httpx.Response(500, json={})
+            return httpx.Response(200, json=models_response)
+        return httpx.Response(404)
+
+    return httpx.MockTransport(handler)
+
+
+_GEMINI_MODELS_RESPONSE = {
+    "models": {
+        "claude-sonnet-5-5-low": {"quotaInfo": {"remainingFraction": 1}},
+        "tab_flash_lite_preview": {"quotaInfo": {"remainingFraction": 0.5}},
+        "gemini-3.8-flash-tiered": {
+            "quotaInfo": {
+                "remainingFraction": 0.9688786,
+                "resetTime": "2026-12-09T13:26:26Z",
+            }
+        },
+        "gemini-2.5-flash": {
+            "quotaInfo": {
+                "remainingFraction": 0.9688786,
+                "resetTime": "2026-12-09T13:26:26Z",
+            }
+        },
+        "gemini-broken": {"quotaInfo": {"remainingFraction": "NaN"}},
+        "gemini-noquota": {},
+    }
+}
+
+
+async def test_antigravity_fetcher_falls_back_to_gemini_model_quota():
+    state: dict = {}
+    fetcher = AntigravityUsageFetcher(
+        lambda: _async_return("tok"),
+        transport=_ag_3p_only_transport(state, _GEMINI_MODELS_RESPONSE),
+    )
+    result = await fetcher.fetch()
+    assert result["plan"] == "Antigravity"
+    assert [w["id"] for w in result["windows"]] == ["3p-5h", "gemini"]
+    gemini = result["windows"][1]
+    assert gemini["group"] == "Gemini"
+    assert gemini["window"] == ""
+    assert gemini["label"] == "配额"
+    assert gemini["used_percent"] == pytest.approx(100.0 * (1 - 0.9688786))
+    assert gemini["reset_epoch"] is not None
+    assert gemini["exhausted"] is False
+    assert state["calls"][-1] == "/v1internal:fetchAvailableModels"
+
+
+async def test_antigravity_fetcher_fallback_failure_keeps_group_windows():
+    state: dict = {}
+    fetcher = AntigravityUsageFetcher(
+        lambda: _async_return("tok"), transport=_ag_3p_only_transport(state)
+    )
+    result = await fetcher.fetch()
+    assert [w["id"] for w in result["windows"]] == ["3p-5h"]
+
+
+async def test_antigravity_fetcher_skips_fallback_when_gemini_group_present():
+    state: dict = {}
+    fetcher = AntigravityUsageFetcher(
+        lambda: _async_return("tok"), transport=_ag_transport(state)
+    )
+    result = await fetcher.fetch()
+    assert "gemini-5h" in {w["id"] for w in result["windows"]}
+    assert "/v1internal:fetchAvailableModels" not in state["calls"]
+
+
 async def test_antigravity_fetcher_tolerates_missing_group_and_window():
     """上游缺 displayName / window / bucketId：group 与 window 置空，label 退回「配额」."""
 
