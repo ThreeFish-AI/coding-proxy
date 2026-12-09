@@ -418,6 +418,16 @@ async def test_antigravity_fetcher_fallback_failure_keeps_group_windows():
     assert [w["id"] for w in result["windows"]] == ["3p-5h"]
 
 
+async def test_antigravity_fetcher_fallback_tolerates_malformed_models():
+    state: dict = {}
+    fetcher = AntigravityUsageFetcher(
+        lambda: _async_return("tok"),
+        transport=_ag_3p_only_transport(state, {"models": ["gemini-3-flash"]}),
+    )
+    result = await fetcher.fetch()
+    assert [w["id"] for w in result["windows"]] == ["3p-5h"]
+
+
 async def test_antigravity_fetcher_skips_fallback_when_gemini_group_present():
     state: dict = {}
     fetcher = AntigravityUsageFetcher(

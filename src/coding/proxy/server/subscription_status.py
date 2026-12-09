@@ -242,9 +242,11 @@ class AntigravityUsageFetcher:
         timeout: float = 15.0,
     ) -> None:
         self._token_getter = token_getter
+        self._quota_summary_base_url = (
+            quota_summary_base_url or _DEFAULT_UPSTREAM_BASE_URL
+        ).rstrip("/")
         self._quota_summary_url = (
-            f"{(quota_summary_base_url or _DEFAULT_UPSTREAM_BASE_URL).rstrip('/')}"
-            f"{_AG_QUOTA_SUMMARY_PATH}"
+            f"{self._quota_summary_base_url}{_AG_QUOTA_SUMMARY_PATH}"
         )
         self._transport = transport
         self._timeout = timeout
@@ -376,9 +378,7 @@ class AntigravityUsageFetcher:
         与最早 resetTime；quotaInfo 不带窗口类别，``window`` 置空由前端回退
         label。回退失败只记日志，不影响已取到的分组窗口。
         """
-        url = self._quota_summary_url.replace(
-            _AG_QUOTA_SUMMARY_PATH, _AG_AVAILABLE_MODELS_PATH
-        )
+        url = f"{self._quota_summary_base_url}{_AG_AVAILABLE_MODELS_PATH}"
         try:
             data = await self._post_json(client, url, token, {"project": project})
         except SubscriptionError as exc:
@@ -386,7 +386,8 @@ class AntigravityUsageFetcher:
             return None
         remaining_min: float | None = None
         reset_min: int | None = None
-        for name, info in (data.get("models") or {}).items():
+        models = data.get("models")
+        for name, info in models.items() if isinstance(models, dict) else []:
             if not str(name).lower().startswith(
                 _AG_GEMINI_MODEL_PREFIX
             ) or not isinstance(info, dict):
