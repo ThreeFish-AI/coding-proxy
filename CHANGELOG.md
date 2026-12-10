@@ -2,6 +2,14 @@
 
 本文件基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 规范维护，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.6.23](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.23) - 2026-12-10
+
+> 本版主轴：订阅状态对 GLM / Antigravity 的额度查询从「Dashboard 刷新即探测」改为按需探测，供应商闲置时不再空打未文档化端点。
+
+- feat(dashboard): **订阅额度按需探测**：此前 Overview 每 10 分钟刷新（含多页签、切页签）都打 `retrieveUserQuotaSummary` / 智谱监控端点，一个挂着的页签不管有没有人用都 7×24 每天探测 144～288 次；现 GLM 与 Antigravity 改为：供应商闲置（上次探测后无成功流量）永不重探并缀「更新于 Xm」、有流量时距上次探测 ≥ 15 分钟才重探、失败按 2→5→15→60 分钟阶梯退避（凭证失效不再按周期空打）；活动信号由 vendor 通道上游 2xx 抵达时打点（`routing/subscription_signals.mark_vendor_active`，Antigravity IDE 透传仅 `generateContent` 打点）；
+- feat(dashboard): **人工刷新入口**：订阅卡新增「↻ 刷新用量」按钮，顶部「⟳ 刷新」点击时同样带 `?force=glm,antigravity` 无条件重探；10 分钟自动刷新与切页签不带 force；
+- docs: [subscription-status.md](docs/arch/subscription-status.md)、[dashboard.md](docs/guide/dashboard.md)、[api-reference.md](docs/guide/api-reference.md) 同步探测策略、`force` 参数与 `updated_at` 字段；
+
 ## [v0.6.22](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.22) - 2026-12-09
 
 > 本版主轴：Overview「订阅状态」的 Antigravity 行补上 Gemini 用量，不再只有 Claude+GPT。

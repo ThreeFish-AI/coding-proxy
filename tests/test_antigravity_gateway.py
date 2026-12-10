@@ -1417,3 +1417,42 @@ def test_subagent_and_compacted_titles_reach_session_meta(
             ),
         )
         assert recorder.title_calls[-1][1] == "压缩前的首请求"
+
+
+def test_gateway_generate_marks_vendor_activity() -> None:
+    """生成类请求成功抵达 → 打 antigravity 活动点（订阅状态据此决定是否探测额度）；
+    控制面透传（如 fetchAvailableModels）与上游 4xx 不打点。"""
+    from coding.proxy.routing.subscription_signals import (
+        get_vendor_idle_seconds,
+        reset_vendor_activity,
+    )
+
+    reset_vendor_activity()
+    try:
+        for client, captured, _recorder in _make_app(
+            lambda request: httpx.Response(200, json={"response": {}})
+        ):
+            client.post(
+                "/api/antigravity/v1internal:fetchAvailableModels",
+                content=b"{}",
+                headers={"authorization": "Bearer t"},
+            )
+            assert get_vendor_idle_seconds("antigravity") is None
+            client.post(
+                "/api/antigravity/v1internal:generateContent?alt=json",
+                content=_envelope_body(),
+                headers={"authorization": "Bearer t"},
+            )
+            assert get_vendor_idle_seconds("antigravity") < 1.0
+        reset_vendor_activity()
+        for client, captured, _recorder in _make_app(
+            lambda request: httpx.Response(403, json={"error": "forbidden"})
+        ):
+            client.post(
+                "/api/antigravity/v1internal:generateContent?alt=json",
+                content=_envelope_body(),
+                headers={"authorization": "Bearer t"},
+            )
+            assert get_vendor_idle_seconds("antigravity") is None
+    finally:
+        reset_vendor_activity()

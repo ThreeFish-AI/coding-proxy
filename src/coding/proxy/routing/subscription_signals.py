@@ -130,3 +130,51 @@ def get_anthropic_snapshot() -> AnthropicUsageSnapshot | None:
 def reset_anthropic_snapshot() -> None:
     """清空快照（测试隔离用）."""
     _store.reset()
+
+
+# ── 供应商活动信号（订阅状态按需探测的触发依据）─────────────
+#
+# Dashboard 的订阅用量探测只在「该供应商近期有流量」时才打上游；闲置时
+# 永不探测（防 7×24 空打未文档化端点）。活动 = 该 vendor 的上游请求成功
+# 抵达（2xx/3xx），由 BaseVendor 与 Antigravity 两通道在响应抵达时打点。
+
+
+class _VendorActivityStore:
+    """进程级活动时间戳（vendor → time.monotonic()），GIL 下单赋值原子."""
+
+    def __init__(self) -> None:
+        self._active_at: dict[str, float] = {}
+
+    def mark(self, vendor: str) -> None:
+        self._active_at[vendor] = time.monotonic()
+
+    def idle_seconds(self, vendor: str) -> float | None:
+        """距最近一次活动秒数；从未活动返回 None."""
+        ts = self._active_at.get(vendor)
+        if ts is None:
+            return None
+        return max(0.0, time.monotonic() - ts)
+
+    def reset(self) -> None:
+        self._active_at.clear()
+
+
+_activity = _VendorActivityStore()
+
+
+def mark_vendor_active(vendor: str) -> None:
+    """供 vendor / gateway 响应抵达处打点（绝不抛出）."""
+    try:
+        _activity.mark(vendor)
+    except Exception:  # pragma: no cover - 防御性
+        pass
+
+
+def get_vendor_idle_seconds(vendor: str) -> float | None:
+    """读取距最近一次活动的秒数（SubscriptionStatusService 消费）."""
+    return _activity.idle_seconds(vendor)
+
+
+def reset_vendor_activity() -> None:
+    """清空活动时间戳（测试隔离用）."""
+    _activity.reset()

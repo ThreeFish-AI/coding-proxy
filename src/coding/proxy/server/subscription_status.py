@@ -39,7 +39,10 @@ import httpx
 from ..antigravity_gateway.config import _DEFAULT_UPSTREAM_BASE_URL
 from ..config.schema import AntigravityConfig
 from ..config.vendors import ZHIPU_DEFAULT_BASE_URL
-from ..routing.subscription_signals import get_anthropic_snapshot
+from ..routing.subscription_signals import (
+    get_anthropic_snapshot,
+    get_vendor_idle_seconds,
+)
 from ..vendors.antigravity import (
     _V1INTERNAL_BASE_URL,
     _V1INTERNAL_CLIENT_NAME,
@@ -71,6 +74,18 @@ _AG_GEMINI_MODEL_PREFIX = "gemini"
 _AG_PROJECT_CACHE_TTL = 3600.0
 
 _WINDOW_LABELS = {"5h": "5 小时", "weekly": "每周"}
+
+# 主动探测策略（GLM / Antigravity 同一套）：
+# - 闲置（该供应商自上次探测后无成功流量）永不重探，直接回上次结果；
+# - 有流量：距上次探测 ≥ _ACTIVE_INTERVAL 才重探（窗口 5h/周，15 分钟粒度足够）；
+# - 人工触发（force）无视以上两者；
+# - 失败按阶梯退避（防凭证失效时仍按周期空打），末值封顶。
+# 活动信号见 routing.subscription_signals.mark_vendor_active。
+_ACTIVE_INTERVAL = 900.0
+
+# 订阅条目 key → 活动信号 key（vendor.get_name()）；三家只有 GLM 两者不同
+_ACTIVITY_KEY = {"glm": "zhipu", "antigravity": "antigravity"}
+_ERROR_BACKOFF = (120.0, 300.0, 900.0, 3600.0)
 
 
 class SubscriptionError(Exception):
@@ -488,10 +503,11 @@ def _ag_quota_kwargs(config: Any) -> dict[str, Any]:
 
 
 class SubscriptionStatusService:
-    """三家订阅状态聚合（TTL 缓存 + per-vendor 失败隔离）.
+    """三家订阅状态聚合（按需探测 + per-vendor 失败隔离）.
 
-    主动查询低频执行（Dashboard 刷新驱动，TTL 内多请求只打一次上游），
-    错误同样入缓存以防刷新风暴打爆未文档化端点。
+    Dashboard 读取照旧，是否打上游由本服务决定：供应商闲置不探、有流量
+    按 _ACTIVE_INTERVAL 节流、人工 force 无条件探；失败按 _ERROR_BACKOFF
+    退避。多页签同时读在锁内合并，只打一次上游。
     """
 
     def __init__(
@@ -500,7 +516,7 @@ class SubscriptionStatusService:
         router: Any,
         *,
         token_store: Any = None,
-        ttl_seconds: float = 120.0,
+        ttl_seconds: float = _ACTIVE_INTERVAL,
         zhipu_fetcher: ZhipuUsageFetcher | None = None,
         antigravity_fetcher: AntigravityUsageFetcher | None = None,
     ) -> None:
@@ -513,11 +529,30 @@ class SubscriptionStatusService:
             if antigravity_fetcher is not None
             else _build_antigravity_fetcher(router, config, token_store)
         )
-        self._cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        # key → (探测时刻 monotonic, 条目, 连续失败次数)
+        self._cache: dict[str, tuple[float, dict[str, Any], int]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
 
     def _lock(self, key: str) -> asyncio.Lock:
         return self._locks.setdefault(key, asyncio.Lock())
+
+    @staticmethod
+    def _needs_probe(
+        key: str, hit: tuple[float, dict[str, Any], int], ttl: float
+    ) -> bool:
+        """判定是否打上游：失败 → 退避；成功 → 闲置不探、活跃按 ttl 节流."""
+        probed_at, entry, failures = hit
+        elapsed = time.monotonic() - probed_at
+        if entry.get("status") == "error":
+            return elapsed >= _ERROR_BACKOFF[min(failures - 1, len(_ERROR_BACKOFF) - 1)]
+        if elapsed < ttl:
+            return False
+        # 从未活动或活动早于上次探测 → 闲置不探；fetcher 在构造时定死，
+        # not_configured 重探也只会得到同一结果，同样不探
+        if entry.get("status") != "ok":
+            return False
+        idle = get_vendor_idle_seconds(_ACTIVITY_KEY.get(key, key))
+        return idle is not None and idle < elapsed
 
     @staticmethod
     def _claude_entry() -> dict[str, Any]:
@@ -563,12 +598,15 @@ class SubscriptionStatusService:
         key: str,
         fetcher: Any,
         fetcher_label: str,
+        *,
+        force: bool = False,
     ) -> dict[str, Any]:
         async with self._lock(key):
             hit = self._cache.get(key)
             now = time.monotonic()
-            if hit and now - hit[0] < self._ttl:
+            if hit and not force and not self._needs_probe(key, hit, self._ttl):
                 return hit[1]
+            failures = hit[2] if hit else 0
             entry: dict[str, Any]
             if fetcher is None:
                 entry = {"key": key, "status": "not_configured", "windows": []}
@@ -577,12 +615,15 @@ class SubscriptionStatusService:
                     result = await fetcher.fetch()
                     entry = {"key": key, "status": "ok", **result}
                 except SubscriptionError as exc:
+                    failures += 1
                     entry = {
                         "key": key,
                         "status": "error",
                         "error": str(exc) or fetcher_label + " 查询失败",
                         "windows": [],
                     }
+                    self._cache[key] = (now, entry, failures)
+                    return entry
                 except Exception as exc:
                     # I2 泄露纪律（对齐 executor._log_unexpected canon）：
                     # 类型 + 堆栈帧，不落 str(exc)（异常消息可能携带敏感细节）
@@ -592,18 +633,28 @@ class SubscriptionStatusService:
                         type(exc).__name__,
                         "".join(traceback.format_tb(exc.__traceback__)),
                     )
+                    failures += 1
                     entry = {
                         "key": key,
                         "status": "error",
                         "error": "查询异常",
                         "windows": [],
                     }
-            self._cache[key] = (now, entry)
-            return entry
+                    self._cache[key] = (now, entry, failures)
+                    return entry
+            # 成功：连续失败清零，带 epoch 时间戳供前端标「更新于」
+            self._cache[key] = (now, {**entry, "updated_at": time.time()}, 0)
+            return self._cache[key][1]
 
-    async def get_status(self) -> dict[str, Any]:
-        """聚合三家快照（并发主动查询，单家失败隔离）."""
-        glm_task = self._cached_entry("glm", self._zhipu, "GLM")
-        ag_task = self._cached_entry("antigravity", self._antigravity, "Antigravity")
+    async def get_status(self, force: set[str] | None = None) -> dict[str, Any]:
+        """聚合三家快照（并发主动查询，单家失败隔离）；force 内的 key 无条件重探."""
+        force = force or set()
+        glm_task = self._cached_entry("glm", self._zhipu, "GLM", force="glm" in force)
+        ag_task = self._cached_entry(
+            "antigravity",
+            self._antigravity,
+            "Antigravity",
+            force="antigravity" in force,
+        )
         glm_entry, ag_entry = await asyncio.gather(glm_task, ag_task)
         return {"vendors": [self._claude_entry(), glm_entry, ag_entry]}
