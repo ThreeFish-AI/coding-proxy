@@ -8,7 +8,7 @@
 Dashboard Overview ── GET /api/dashboard/subscriptions
                           │
                           ▼
-              SubscriptionStatusService（TTL 120s 缓存 + per-vendor 锁 + 错误隔离）
+              SubscriptionStatusService（按需探测 + per-vendor 锁 + 失败退避）
               ┌─────────────┬──────────────────────┬─────────────────────────┐
               │ claude      │ glm                  │ antigravity             │
               │ 被动快照    │ ZhipuUsageFetcher    │ AntigravityUsageFetcher │
@@ -19,6 +19,18 @@ Dashboard Overview ── GET /api/dashboard/subscriptions
         旁路采集(零凭证)     /api/monitor/...        v1internal:loadCodeAssist
                                                 + retrieveUserQuotaSummary
 ```
+
+## 探测策略（按需，不轮询）
+
+GLM 与 Antigravity 的上游端点都未文档化，7×24 周期性空打既有消耗也有风险，所以主动探测只在三种情况下发生：
+
+| 触发 | 行为 |
+| --- | --- |
+| 供应商闲置（上次探测后无成功流量） | 永不重探，回上次结果；卡片缀灰字「更新于 Xm」 |
+| 供应商有流量 | Dashboard 读取时距上次探测 ≥ 15 分钟（`_ACTIVE_INTERVAL`）才重探；窗口本身是 5h / 周，这个粒度足够 |
+| 人工触发 | 顶部「⟳ 刷新」或卡片「↻ 刷新用量」带 `?force=glm,antigravity`，无视以上两者立即重探 |
+
+活动信号：`routing/subscription_signals.py` 的 `mark_vendor_active(vendor)`，由 `BaseVendor` 两条发送路径与 `AntigravityVendor` 的 `send_message*` 在上游 2xx 抵达时打点；IDE 透传通道只在 `generateContent` 抵达时打点（桌面端模型流实际不经本代理，见 [api-reference §14](../guide/api-reference.md#14-antigravity-客户端透传端点)，该打点很少触发）。10 分钟自动刷新与切页签的 `refresh()` 不带 force，由服务端按活跃度裁决。失败不走固定 TTL，按 `_ERROR_BACKOFF`（2 → 5 → 15 → 60 分钟封顶）退避，成功后清零，凭证失效时不会仍按周期空打。
 
 ## 卡片行模型
 
@@ -57,8 +69,9 @@ Dashboard Overview ── GET /api/dashboard/subscriptions
 ### Antigravity（Google）— 主动查询
 
 - 两步：`POST cloudcode-pa.../v1internal:loadCodeAssist`（取 `currentTier.name` 档位 + `cloudaicompanionProject`，结果缓存 1h）→ `POST daily-cloudcode-pa.../v1internal:retrieveUserQuotaSummary`（body `{"project": ...}`）；
-- 响应：`groups[].buckets[]`，每桶 `remainingFraction`(0–1) + `resetTime`(ISO8601) + `window`(5h/weekly)，按模型族分组（Gemini / Claude+GPT 各自双窗口）；used = 1 − remaining。透出时 `window` 原样保留，`group` 取 `displayName` 的短名（去尾部 models、「and」缩成「+」，见 `_ag_group_label`），完整名称留在 `label`；
-- **UA 门控**：请求必须带 Antigravity 客户端指纹（`User-Agent: Antigravity/...` + `x-client-name: antigravity`，常量复用 `vendors/antigravity.py` 权威定义），否则 403 或缺 Gemini 组；
+- 响应：`groups[].buckets[]`，每桶 `remainingFraction`(0–1) + `resetTime`(ISO8601) + `window`(5h/weekly)，按模型族分组；used = 1 − remaining。透出时 `window` 原样保留，`group` 取 `displayName` 的短名（去尾部 models、「and」缩成「+」，见 `_ag_group_label`），完整名称留在 `label`；
+- **Gemini 组回退**：配额汇总并非对所有账号都下发 Gemini 组（2026-12-09 实测 free-tier 账号只有 `Claude and GPT models` 一组，换 UA 不变，去掉 UA 才 403）。缺组时追加调同 host 的 `v1internal:fetchAvailableModels`，`gemini-*` 模型共享同一 `models[].quotaInfo`（`remainingFraction` + `resetTime`，无 `bucketId`/`window`），取最小剩余比例与最早重置时间合成单个 Gemini 窗口（`id` 为 `gemini`、`window` 为空、`label` 为「配额」）；回退请求失败只记 warning，不影响已取到的分组窗口；
+- **UA 门控**：请求必须带 Antigravity 客户端指纹（`User-Agent: Antigravity/...` + `x-client-name: antigravity`，常量复用 `vendors/antigravity.py` 权威定义），否则 403；
 - 双 host 数据分裂：Gemini 组用量以 `daily-cloudcode-pa` 为准（配额查询 host 默认取 `antigravity_gateway` 的漂移敏感默认值，可经其 `base_url` 配置覆写）；
 - 凭证来源优先级：vendor 通道 token manager（reauth 热更新天然跟随）→ 回退 config + token store 合成独立 `GoogleOAuthTokenManager`（vendor 未进路由链路时，如仅用 IDE gateway 透传）。
 
@@ -73,17 +86,17 @@ Dashboard Overview ── GET /api/dashboard/subscriptions
 | [server/app.py](../../src/coding/proxy/server/app.py) | `app.state.subscription_status` 装配（随 generation 整体重建） |
 | [server/dashboard.py](../../src/coding/proxy/server/dashboard.py) | `GET /api/dashboard/subscriptions` 端点 + Overview 卡片；合并渲染 `_renderStatusRows`（订阅 × 路由 tier），`updateSubscriptions` / `updateVendorStatus` 为其两个数据入口 |
 
-响应形状：`{"vendors": [{key, plan?, status, error?, windows: [{id, label, window, group?, used_percent, reset_epoch, exhausted?}], updated_at?}]}`。`window` 是三家统一的窗口类别（`5h` / `weekly`，上游未知类别原样透出、可能为空串），前端据此取短标签，认不出时回退 `label`；`group` 仅 Antigravity 窗口携带（模型族短名，无分组时为空串）。`status` 为 `ok | waiting | not_configured | error`；例外：claude 条目在被动快照存在时透传 `anthropic-ratelimit-unified-status` 头原值（如 `allowed`，缺省 `ok`），前端仅按 error/not_configured/waiting 三态渲染徽章、其余值不显示状态徽章。`plan` 为可选字段（claude 恒为 null；error/not_configured 条目缺省）。
+响应形状：`{"vendors": [{key, plan?, status, error?, windows: [{id, label, window, group?, used_percent, reset_epoch, exhausted?}], updated_at?}]}`。`window` 是三家统一的窗口类别（`5h` / `weekly`，上游未知类别原样透出、可能为空串），前端据此取短标签，认不出时回退 `label`；`group` 仅 Antigravity 窗口携带（模型族短名，无分组时为空串）。主动查询成功与 claude 快照的条目带 `updated_at`（epoch 秒，前端据此缀「更新于」）。`status` 为 `ok | waiting | not_configured | error`；例外：claude 条目在被动快照存在时透传 `anthropic-ratelimit-unified-status` 头原值（如 `allowed`，缺省 `ok`），前端仅按 error/not_configured/waiting 三态渲染徽章、其余值不显示状态徽章。`plan` 为可选字段（claude 恒为 null；error/not_configured 条目缺省）。
 
 ## 风险边界与已知缺口
 
 - **Claude 档位缺失**：完整档位需服务端接管 OAuth（新建 Provider + TokenManager + 凭证落库，样板见 antigravity/google），当前按「被动用量」交付；
 - **端点漂移**：三家均为非官方文档化接口（GLM 为官方插件所用、Antigravity 为仓内既有 v1internal 同族），字段漂移由宽容式解析兜底，表现为面板缺数据而非报错；
-- **限频**：主动查询由 Dashboard 刷新驱动、TTL 120s 缓存（错误同样入缓存，防刷新风暴）；
+- **限频**：主动查询按需（闲置不探、活跃 15 分钟节流、人工 force、失败阶梯退避），多页签同时读在 per-vendor 锁内合并只打一次；
 - **账号口径**：Antigravity gateway 通道（IDE 自带凭证）与凭证通道账号可能不同，本面板展示凭证通道口径；
 - **泄露纪律（I2）**：上游错误收敛为短消息（`HTTP 401`/`网络异常`/`凭证失效，需重新登录`），未预期异常只记类型名，绝不携带凭证/URL 细节。
 
 ## 测试锚点
 
-- [tests/test_subscription_status.py](../../tests/test_subscription_status.py)：unified 头解析（含大小写/畸形值/NaN/Infinity/钳制）、vendor 钩子旁路采集（流式+非流式）、两家 fetcher（MockTransport、双字段形态、403 门控、token 失效、缺 displayName / window 的容错、模型族短名）、服务 TTL/错误隔离、端点集成、token store 回退构建（含 enabled 口径与 gateway host 覆写）；
+- [tests/test_subscription_status.py](../../tests/test_subscription_status.py)：unified 头解析（含大小写/畸形值/NaN/Infinity/钳制）、vendor 钩子旁路采集（流式+非流式）、两家 fetcher（MockTransport、双字段形态、403 门控、token 失效、缺 displayName / window 的容错、模型族短名、缺 Gemini 组时的模型级回退与回退失败隔离）、服务按需探测（闲置不探 / 活跃节流 / force / 失败退避阶梯）、端点 `force` 参数、vendor 活动打点、token store 回退构建（含 enabled 口径与 gateway host 覆写）；
 - [tests/test_dashboard_subscription_card.py](../../tests/test_dashboard_subscription_card.py)：HTML 接线、XSS 转义静态检查、`SUB_META` 归并键与 `VendorType` 的一致性、内联渲染函数 Node vm 行为验证（三类行与行序、用量格语法与严重度、倒计时两种写法、分组与排序、档位去重、未知窗口类别与原型键名称回退、路由区只剩状态：正常、熔断、半开、限速中、配额超限、多条件并存、缺字段、订阅数据缺失降级、拖拽并发守卫、恶意档位名 / 模型族 / 窗口标签与 tier 名转义）、单行 CSS 约束的静态断言；拖拽状态机在最小假 DOM 上的 Node 行为验证（指针在列表外松开、多指重入、过期缓存补绘、PUT 失败回滚、键盘调整与焦点保持、迟到的状态快照不覆盖行序、按住期间行被重绘、重绘保留分区滚动位置）。
