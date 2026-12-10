@@ -82,6 +82,9 @@ _WINDOW_LABELS = {"5h": "5 小时", "weekly": "每周"}
 # - 失败按阶梯退避（防凭证失效时仍按周期空打），末值封顶。
 # 活动信号见 routing.subscription_signals.mark_vendor_active。
 _ACTIVE_INTERVAL = 900.0
+
+# 订阅条目 key → 活动信号 key（vendor.get_name()）；三家只有 GLM 两者不同
+_ACTIVITY_KEY = {"glm": "zhipu", "antigravity": "antigravity"}
 _ERROR_BACKOFF = (120.0, 300.0, 900.0, 3600.0)
 
 
@@ -548,7 +551,7 @@ class SubscriptionStatusService:
         # not_configured 重探也只会得到同一结果，同样不探
         if entry.get("status") != "ok":
             return False
-        idle = get_vendor_idle_seconds(key)
+        idle = get_vendor_idle_seconds(_ACTIVITY_KEY.get(key, key))
         return idle is not None and idle < elapsed
 
     @staticmethod

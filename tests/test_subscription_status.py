@@ -637,10 +637,15 @@ async def test_active_vendor_reprobed_after_interval_only():
     service._ttl = 0.0  # 模拟节流窗口已过
     await service.get_status()
     assert ag.calls == 2 and glm.calls == 1  # glm 闲置，不跟随
+    # GLM 的活动信号 key 是 vendor 名 zhipu，不是条目 key glm
+    mark_vendor_active("zhipu")
+    service._ttl = 0.0
+    await service.get_status()
+    assert glm.calls == 2 and ag.calls == 2
     # 活动早于上次探测 → 又回到闲置
     service._ttl = 60.0
     await service.get_status()
-    assert ag.calls == 2
+    assert ag.calls == 2 and glm.calls == 2
 
 
 async def test_force_reprobes_only_named_vendors():
