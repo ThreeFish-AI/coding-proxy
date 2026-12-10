@@ -156,6 +156,9 @@ _FAVICON_SVG: str = _build_favicon_svg()
 
 logger = logging.getLogger(__name__)
 
+# /api/dashboard/subscriptions?force= 允许的供应商 key（人工刷新用量时无条件重探）
+_SUBSCRIPTION_FORCE_KEYS = frozenset({"glm", "antigravity"})
+
 # ── 静态资源与安全头 ───────────────────────────────────────────────────────
 
 _STATIC_DIR = Path(__file__).parent / "static"
@@ -500,6 +503,7 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
       border-color: rgba(88,166,255,.3);
     }
     .btn-card-action:disabled { opacity: .35; cursor: default; }
+    .btn-card-action + .btn-card-action { margin-left: 8px; }
     .chart-wrap { position: relative; height: 260px; min-width: 0; }
     /* 图位高度由外层容器定死；960px 及以下 .chart-with-legend 转为纵向 flex，那里要把图位的 flex-basis 解除（见下方媒体查询） */
     .chart-wrap-lg { position: relative; height: 300px; min-width: 0; }
@@ -1142,7 +1146,7 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
       <button type="button" class="tab-btn" id="tab-btn-sessions" role="tab" aria-controls="tab-pane-sessions" aria-selected="false" data-tab="sessions" onclick="switchTab('sessions')">Sessions</button>
       <button type="button" class="tab-btn" id="tab-btn-config" role="tab" aria-controls="tab-pane-config" aria-selected="false" data-tab="config" onclick="switchTab('config')">Config</button>
     </nav>
-    <button class="btn-refresh" onclick="refresh()">⟳ 刷新</button>
+    <button class="btn-refresh" onclick="refresh(true)" title="刷新当前页签，并立即向上游重查 GLM / Antigravity 订阅额度">⟳ 刷新</button>
   </div>
 </header>
 
@@ -1210,7 +1214,7 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
   <div class="status-row">
     <!-- 订阅状态：订阅档位 / 用量窗口 + 路由 tier 的可用状态，同一实体合并为一行 -->
     <div class="card subscription-card" id="subscription-card">
-      <div class="card-title">🎫 订阅状态<button type="button" class="btn-card-action" id="btn-vendor-reset" onclick="resetVendorStatus(this)" aria-label="状态复位：复位所有供应商的熔断 / 限流 / 配额守卫状态（保留额度用量与优先级）" title="复位所有供应商的熔断 / 限流 / 配额守卫状态（保留额度用量与优先级）">⟲ 状态复位</button></div>
+      <div class="card-title">🎫 订阅状态<button type="button" class="btn-card-action" id="btn-sub-refresh" onclick="refreshSubscriptions(this)" aria-label="刷新用量：立即向上游查询 GLM 与 Antigravity 的订阅额度" title="立即向上游查询 GLM 与 Antigravity 的订阅额度（平时只在这两家有流量时自动探测）">↻ 刷新用量</button><button type="button" class="btn-card-action" id="btn-vendor-reset" onclick="resetVendorStatus(this)" aria-label="状态复位：复位所有供应商的熔断 / 限流 / 配额守卫状态（保留额度用量与优先级）" title="复位所有供应商的熔断 / 限流 / 配额守卫状态（保留额度用量与优先级）">⟲ 状态复位</button></div>
       <div class="vendor-list" id="vendor-list">
         <div class="empty">加载中…</div>
       </div>
@@ -2020,7 +2024,42 @@ function _subZoneHTML(v) {
     const cells = byGroup.get(g).sort(function(a, b) { return _windowRank(a) - _windowRank(b); }).map(renderSubWindow).join('');
     // 整组窗口都没有用量（used_percent 为空）时不出这个组，避免留下空订阅区
     return cells ? `<span class="qg">${g ? `<span class="zone-label">${escapeHtml(g)}</span>` : ''}${cells}</span>` : '';
-  }).join('');
+  }).join('') + _subUpdatedLabel(v);
+}
+
+// 探测按需后的数据新鲜度提示：主动查询的家带 updated_at（epoch 秒），≥1 分钟即缀灰字「更新于 Xm」，
+// 悬停看精确时间与刷新入口；claude 被动快照不带 updated_at，不出标签。
+function _subUpdatedLabel(v) {
+  if (!v || v.status !== 'ok' || !(v.updated_at > 0)) return '';
+  const ageMs = Date.now() - v.updated_at * 1000;
+  if (!(ageMs >= 60000)) return '';
+  const mins = Math.floor(ageMs / 60000);
+  const text = mins >= 60 ? Math.floor(mins / 60) + 'h' + (mins % 60) + 'm' : mins + 'm';
+  const at = new Date(v.updated_at * 1000).toLocaleTimeString();
+  return `<span class="zone-label" title="数据更新于 ${at}。供应商闲置时不自动探测；点「刷新用量」立即更新">更新于 ${text}</span>`;
+}
+
+// 订阅卡「↻ 刷新用量」：人工触发，服务端无视闲置/节流无条件重探 GLM 与 Antigravity
+var _subRefreshInFlight = false;
+function refreshSubscriptions(btn) {
+  if (_subRefreshInFlight) return;
+  _subRefreshInFlight = true;
+  var label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '刷新中…';
+  fetchJSON('/api/dashboard/subscriptions?force=glm,antigravity').then(function(subs) {
+    updateSubscriptions(subs);
+    btn.textContent = '✓ 已刷新';
+  }).catch(function(e) {
+    console.error('subscription refresh failed:', e);
+    btn.textContent = '✗ 失败';
+  }).finally(function() {
+    setTimeout(function() {
+      btn.textContent = label;
+      btn.disabled = false;
+      _subRefreshInFlight = false;
+    }, 1500);
+  });
 }
 
 function updateSubscriptions(data) {
@@ -3435,14 +3474,16 @@ sessionsTbody.addEventListener('change', function(e) {
 
 // ── 主刷新逻辑（按 Tab 分发） ──────────────────────────────
 
-async function refreshOverview() {
+// forceSubs：仅顶部「⟳ 刷新」的人工点击传 true（无条件重探订阅额度）；
+// 10 分钟轮询与切页签走 refresh() 不传，由服务端按供应商活跃度决定是否探测
+async function refreshOverview(forceSubs) {
   const days = currentDays > 0 ? currentDays : 7;
   const [summary, timeline, status, subs, reauth] = await Promise.all([
     fetchJSON('/api/dashboard/summary?days=' + days),
     fetchJSON('/api/dashboard/timeline?days=' + days),
     fetchTierStatus(),
     // 订阅状态面板失败不拖垮整体刷新（服务端已隔离单家错误，这里兜底网络层）
-    fetchJSON('/api/dashboard/subscriptions').catch(function () { return { vendors: [] }; }),
+    fetchJSON('/api/dashboard/subscriptions' + (forceSubs ? '?force=glm,antigravity' : '')).catch(function () { return { vendors: [] }; }),
     fetchReauthStatus(),
   ]);
 
@@ -3474,7 +3515,7 @@ async function refreshSessions() {
   await updateSessions();
 }
 
-async function refresh() {
+async function refresh(forceSubs) {
   if (refreshing) return;
   refreshing = true;
   try {
@@ -3490,7 +3531,7 @@ async function refresh() {
         } else if (tab === 'sessions') {
           await refreshSessions();
         } else {
-          await refreshOverview();
+          await refreshOverview(forceSubs);
         }
         tabLoaded[tab] = true;
         ok = true;
@@ -3907,8 +3948,9 @@ def register_dashboard_routes(app: Any) -> None:
     async def dashboard_subscriptions(request: Request) -> Response:
         """返回三家订阅（Claude/GLM/Antigravity）档位与用量快照.
 
-        主动查询带 TTL 缓存且单家失败隔离；服务未装配（异常配置）时
-        返回空列表（200），保证 Overview 整体刷新不被该面板拖垮。
+        探测按需：供应商闲置不探、有流量按间隔节流；`?force=glm,antigravity`
+        （人工点击刷新）无条件重探指定家。单家失败隔离；服务未装配时返回
+        空列表（200），保证 Overview 整体刷新不被该面板拖垮。
         """
         service = getattr(request.app.state, "subscription_status", None)
         if service is None:
@@ -3917,8 +3959,13 @@ def register_dashboard_routes(app: Any) -> None:
                 status_code=200,
                 media_type="application/json",
             )
+        force = {
+            v.strip()
+            for v in request.query_params.get("force", "").split(",")
+            if v.strip() in _SUBSCRIPTION_FORCE_KEYS
+        }
         try:
-            result = await service.get_status()
+            result = await service.get_status(force)
         except Exception as exc:
             # I2 泄露纪律（对齐 executor._log_unexpected canon）：类型 + 堆栈帧，不落 str(exc)
             logger.error(

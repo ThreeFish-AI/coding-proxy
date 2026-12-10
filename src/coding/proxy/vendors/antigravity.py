@@ -16,6 +16,7 @@ from ..convert.anthropic_to_gemini import convert_request
 from ..convert.gemini_sse_adapter import adapt_sse_stream
 from ..convert.gemini_to_anthropic import convert_response, extract_usage
 from ..routing.model_mapper import ModelMapper
+from ..routing.subscription_signals import mark_vendor_active
 from .base import (
     BaseVendor,
     CapabilityLossReason,
@@ -504,6 +505,8 @@ class AntigravityVendor(TokenBackendMixin, BaseVendor):
         response = await client.post(endpoint, json=body, headers=prepared_headers)
         logger.debug("send_message: status=%d", response.status_code)
 
+        if response.status_code < 400:
+            mark_vendor_active(self.get_name())
         if response.status_code >= 400:
             self._on_error_status(response.status_code)
             self._mark_scope_error_if_needed(response.text)
@@ -553,6 +556,8 @@ class AntigravityVendor(TokenBackendMixin, BaseVendor):
             json=body,
             headers=prepared_headers,
         ) as response:
+            if response.status_code < 400:
+                mark_vendor_active(self.get_name())
             if response.status_code >= 400:
                 self._on_error_status(response.status_code)
                 error_body = await response.aread()

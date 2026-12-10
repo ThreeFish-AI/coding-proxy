@@ -50,7 +50,11 @@ def test_subscription_card_wired(client: TestClient):
     assert 'class="charts-grid' not in html
     assert 'class="card timeline-card"' in html
     # 数据链路：refreshOverview 并发拉取 + 独立兜底
-    assert "fetchJSON('/api/dashboard/subscriptions').catch" in html
+    # 轮询不带 force（服务端按活跃度决定探测）；仅人工刷新拼 ?force=
+    assert (
+        "fetchJSON('/api/dashboard/subscriptions' + (forceSubs ? '?force=glm,antigravity' : '')).catch"
+        in html
+    )
     assert "updateSubscriptions(subs);" in html
     # 三家订阅常量
     assert "SUB_META" in html
@@ -75,16 +79,20 @@ def test_subscription_card_escapes_upstream_strings(client: TestClient):
 
 
 def test_subscription_card_inline_handler_limited_to_reset_button(client: TestClient):
-    """卡片内唯一的内联事件处理器是标题栏的「状态复位」按钮，行模板为纯展示.
+    """卡片内的内联事件处理器只有标题栏的「刷新用量」「状态复位」两个静态按钮，行模板为纯展示.
 
-    复位按钮必须是静态节点：resetVendorStatus 在 1.5s 后用捕获的 btn 还原文案，
+    两个按钮都必须是静态节点：回调在 1.5s 后用捕获的 btn 还原文案，
     不能随列表的 innerHTML 重绘一起生成。
     """
     html = client.get("/dashboard").text
     card = _card(html)
-    assert card.count("onclick=") == 1
+    assert card.count("onclick=") == 2
     assert 'onclick="resetVendorStatus(this)"' in card
+    assert 'onclick="refreshSubscriptions(this)"' in card
     assert card.index("onclick=") < card.index('id="vendor-list"')
+    assert card.rindex("onclick=") < card.index('id="vendor-list"')
+    # 顶部「⟳ 刷新」是人工触发：传 force；轮询与切页签的 refresh() 不传
+    assert 'onclick="refresh(true)"' in html
     script = _inline_script(html)
     for signature in (
         "function _renderStatusRows(",
@@ -539,6 +547,7 @@ _ROW_FUNCTION_SIGNATURES = (
     "function renderSubWindow(",
     "function _planLabel(",
     "function _subZoneHTML(",
+    "function _subUpdatedLabel(",
     "function updateVendorStatus(",
     "function updateSubscriptions(",
     "function _renderStatusRows(",

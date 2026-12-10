@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -10,8 +12,11 @@ from coding.proxy.config.schema import AnthropicConfig, FailoverConfig, ProxyCon
 from coding.proxy.routing.subscription_signals import (
     capture_anthropic_ratelimit,
     get_anthropic_snapshot,
+    get_vendor_idle_seconds,
+    mark_vendor_active,
     parse_unified_ratelimit,
     reset_anthropic_snapshot,
+    reset_vendor_activity,
 )
 from coding.proxy.server.app import create_app
 from coding.proxy.server.subscription_status import (
@@ -39,8 +44,10 @@ _UNIFIED_HEADERS = {
 @pytest.fixture(autouse=True)
 def _isolated_signal_store():
     reset_anthropic_snapshot()
+    reset_vendor_activity()
     yield
     reset_anthropic_snapshot()
+    reset_vendor_activity()
 
 
 # ── 被动信号解析 ─────────────────────────────────────────────
@@ -589,6 +596,140 @@ def test_subscriptions_endpoint_reflects_passive_snapshot():
         claude = resp.json()["vendors"][0]
         assert claude["windows"][0]["used_percent"] == pytest.approx(42.0)
         assert claude["windows"][0]["reset_epoch"] == 1731750000
+
+
+# ── 按需探测策略：闲置不探 / 活跃节流 / force / 失败退避 ─────
+
+
+def _service(
+    glm: _FakeFetcher, ag: _FakeFetcher, ttl: float = 0.0
+) -> SubscriptionStatusService:
+    return SubscriptionStatusService(
+        config=None,
+        router=None,
+        zhipu_fetcher=glm,
+        antigravity_fetcher=ag,
+        ttl_seconds=ttl,
+    )
+
+
+async def test_idle_vendor_is_never_reprobed():
+    """探测过一次后供应商无流量：Dashboard 再怎么读都不打上游（含多页签）."""
+    glm, ag = _FakeFetcher(), _FakeFetcher()
+    service = _service(glm, ag)
+    first = await service.get_status()
+    assert glm.calls == 1 and ag.calls == 1
+    assert first["vendors"][1]["updated_at"] > 0
+    for _ in range(5):
+        await service.get_status()
+    assert glm.calls == 1 and ag.calls == 1
+
+
+async def test_active_vendor_reprobed_after_interval_only():
+    """有流量：距上次探测 ≥ ttl 才重探；ttl 内仍走缓存；无流量的一家不动."""
+    glm, ag = _FakeFetcher(), _FakeFetcher()
+    service = _service(glm, ag, ttl=60.0)
+    await service.get_status()
+    mark_vendor_active("antigravity")
+    # 节流窗口内：活跃也不重探
+    await service.get_status()
+    assert ag.calls == 1
+    service._ttl = 0.0  # 模拟节流窗口已过
+    await service.get_status()
+    assert ag.calls == 2 and glm.calls == 1  # glm 闲置，不跟随
+    # 活动早于上次探测 → 又回到闲置
+    service._ttl = 60.0
+    await service.get_status()
+    assert ag.calls == 2
+
+
+async def test_force_reprobes_only_named_vendors():
+    glm, ag = _FakeFetcher(), _FakeFetcher()
+    service = _service(glm, ag, ttl=3600.0)
+    await service.get_status()
+    await service.get_status({"antigravity"})
+    assert ag.calls == 2 and glm.calls == 1
+    await service.get_status({"glm", "antigravity"})
+    assert glm.calls == 2 and ag.calls == 3
+
+
+async def test_error_backoff_ladder(monkeypatch: pytest.MonkeyPatch):
+    """连续失败按阶梯退避（120/300/900/3600 封顶），成功后清零；force 可提前重试."""
+    import coding.proxy.server.subscription_status as mod
+
+    monkeypatch.setattr(mod, "_ERROR_BACKOFF", (10.0, 20.0, 30.0))
+    glm = _FakeFetcher(error=SubscriptionError("HTTP 403"))
+    ag = _FakeFetcher()
+    service = _service(glm, ag, ttl=3600.0)
+    probed_at = time.monotonic()
+    entry = (await service.get_status())["vendors"][1]
+    assert entry["status"] == "error"
+    # 第一次失败后 5s：未到 10s 阶梯，不重试
+    service._cache["glm"] = (probed_at - 5.0, entry, 1)
+    await service.get_status()
+    assert glm.calls == 1
+    # 15s：超过第一阶 → 重试，失败计数 +1
+    service._cache["glm"] = (probed_at - 15.0, entry, 1)
+    await service.get_status()
+    assert glm.calls == 2
+    # 第二阶 20s 未到
+    service._cache["glm"] = (probed_at - 15.0, entry, 2)
+    await service.get_status()
+    assert glm.calls == 2
+    service._cache["glm"] = (probed_at - 25.0, entry, 2)
+    await service.get_status()
+    assert glm.calls == 3
+    # 第三阶之后封顶 30s
+    service._cache["glm"] = (probed_at - 25.0, entry, 9)
+    await service.get_status()
+    assert glm.calls == 3
+    service._cache["glm"] = (probed_at - 35.0, entry, 9)
+    await service.get_status()
+    assert glm.calls == 4
+    # 恢复成功 → 计数清零
+    glm.error = None
+    service._cache["glm"] = (probed_at - 35.0, entry, 1)
+    status = await service.get_status()
+    assert status["vendors"][1]["status"] == "ok" and glm.calls == 5
+
+
+def test_subscriptions_endpoint_force_param():
+    with _minimal_app() as client:
+        base = client.get("/api/dashboard/subscriptions").json()["vendors"]
+        forced = client.get(
+            "/api/dashboard/subscriptions?force=glm,antigravity,bogus"
+        ).json()
+        assert [v["key"] for v in forced["vendors"]] == [v["key"] for v in base]
+        assert client.get("/api/dashboard/subscriptions?force=").status_code == 200
+
+
+# ── 活动信号：vendor 响应抵达打点 ────────────────────────────
+
+
+async def test_vendor_activity_marked_on_success_only():
+    """BaseVendor 透传链路：2xx 打点、4xx 不打点（anthropic 走 base，无需凭证）."""
+    assert get_vendor_idle_seconds("anthropic") is None
+    vendor = AnthropicVendor(AnthropicConfig(), FailoverConfig())
+    vendor._client = httpx.AsyncClient(
+        base_url="https://api.anthropic.com",
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(401, json={"error": "bad"})
+        ),
+    )
+    try:
+        await vendor.send_message({"messages": []}, {"authorization": "Bearer x"})
+        assert get_vendor_idle_seconds("anthropic") is None
+        vendor._client = httpx.AsyncClient(
+            base_url="https://api.anthropic.com",
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json={"id": "m", "usage": {}})
+            ),
+        )
+        await vendor.send_message({"messages": []}, {"authorization": "Bearer x"})
+        assert get_vendor_idle_seconds("anthropic") < 1.0
+        assert get_vendor_idle_seconds("glm") is None  # 不串行
+    finally:
+        await vendor.close()
 
 
 # ── 畸形数值边界（NaN/Infinity） ────────────────────────────

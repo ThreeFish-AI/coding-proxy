@@ -37,6 +37,7 @@ from ..passthrough_kernel import (
     filter_response_headers,
     iter_sse_tee,
 )
+from ..routing.subscription_signals import mark_vendor_active
 from .envelope import (
     RequestEnvelope,
     V1InternalStreamAccumulator,
@@ -189,6 +190,9 @@ class AntigravityGatewayHandler:
         content_type = upstream_resp.headers.get("content-type", "").lower()
         resp_headers = filter_response_headers(dict(upstream_resp.headers))
         status = upstream_resp.status_code
+        # 生成类请求成功抵达 → 打活动点（IDE 透传通道也算「在用 Antigravity」）
+        if status < 400 and operation == "generate_content":
+            mark_vendor_active("antigravity")
 
         # ── 流式分支：SSE ──────────────────────────────────────
         if "text/event-stream" in content_type:

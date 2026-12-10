@@ -320,6 +320,35 @@ async def test_stream_scope_detection_scans_full_body_not_log_truncation():
     assert diagnostics["token_manager"]["error_kind"] == "insufficient_scope"
 
 
+async def test_send_message_success_marks_vendor_activity():
+    """vendor 通道上游 2xx 抵达即打 antigravity 活动点（订阅额度按需探测的依据）。"""
+    from coding.proxy.routing.subscription_signals import (
+        get_vendor_idle_seconds,
+        reset_vendor_activity,
+    )
+
+    reset_vendor_activity()
+    vendor = AntigravityVendor(AntigravityConfig(), FailoverConfig(), ModelMapper([]))
+    vendor._token_manager.get_token = AsyncMock(return_value="tok")
+    vendor._discover_project_id = AsyncMock(return_value="")
+    vendor._client = httpx.AsyncClient(
+        base_url=vendor._base_url,
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(
+                200, json={"candidates": [], "usageMetadata": {}}
+            )
+        ),
+    )
+    try:
+        await vendor.send_message(
+            {"model": "claude-sonnet-4-20250514", "messages": []}, {}
+        )
+        assert get_vendor_idle_seconds("antigravity") < 1.0
+    finally:
+        await vendor.close()
+        reset_vendor_activity()
+
+
 def test_antigravity_supports_request_with_tools_thinking_and_metadata():
     vendor = AntigravityVendor(AntigravityConfig(), FailoverConfig(), ModelMapper([]))
     supported, reasons = vendor.supports_request(

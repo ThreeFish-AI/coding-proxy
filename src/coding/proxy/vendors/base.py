@@ -289,6 +289,17 @@ class BaseVendor(ABC):
         实现必须自吞异常，绝不影响转发链路。
         """
 
+    def _mark_activity(self, status_code: int) -> None:
+        """上游成功抵达即打活动点（订阅状态按需探测依据，见 routing.subscription_signals）.
+
+        延迟导入：本模块不得在顶部引 routing 包（routing/__init__ 会反向导入
+        vendors.base 成环）。
+        """
+        if status_code < 400:
+            from ..routing.subscription_signals import mark_vendor_active
+
+            mark_vendor_active(self.get_name())
+
     def _on_error_status(self, status_code: int) -> None:
         """响应错误状态码时的钩子（如 token 失效标记）."""
 
@@ -370,6 +381,7 @@ class BaseVendor(ABC):
             headers=prepared_headers,
         ) as response:
             self._on_upstream_response(response.status_code, response.headers)
+            self._mark_activity(response.status_code)
             if response.status_code >= 400:
                 self._on_error_status(response.status_code)
                 error_body = await response.aread()
@@ -411,6 +423,7 @@ class BaseVendor(ABC):
             headers=prepared_headers,
         )
         self._on_upstream_response(response.status_code, response.headers)
+        self._mark_activity(response.status_code)
 
         raw_content = response.content
         resp_body = _decode_json_body(response)
