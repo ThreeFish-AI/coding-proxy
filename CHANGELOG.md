@@ -2,6 +2,13 @@
 
 本文件基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 规范维护，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.6.24](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.24) - 2026-12-17
+
+> 本版主轴：修复 Claude Code 2.1.346 起新会话标题被写成命名指令文本的回归。
+
+- fix(session-title): **会话标题不再被 CC 标题探测指令污染**：CC 2.1.346 起压缩后续跑的会话，`generate_session_title` 探测请求的首条 user 文本在指令句前多出 `<tools-used-before-summary>` 压缩占位块；该块不在噪声白名单，探测识别锚点（`^Write the title in`）漏匹配，整段指令被当成真实首条输入写库，且因「首条非空标题胜出」后续真实消息无法覆盖（实测 12-13 起污染 28 个会话）。现将该标签入 `_NOISE_TAG_PATTERN` 白名单，剥离后探测消息被正确识别并跳过，标题由后续真实输入延迟补写；
+- test: 新增裸占位块（纯探测不成题 / 后接真实输入取真实输入）与 `<system-reminder>` 包裹两种形态的用例；
+
 ## [v0.6.23](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.23) - 2026-12-10
 
 > 本版主轴：订阅状态对 GLM / Antigravity 的额度查询从「Dashboard 刷新即探测」改为按需探测，供应商闲置时不再空打未文档化端点。
