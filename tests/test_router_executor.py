@@ -2966,6 +2966,46 @@ class TestProbeTitleEndToEnd:
         req = self._build_request(messages)
         assert _extract_session_title(req) == "第二条真实业务输入"
 
+    def test_probe_with_compaction_marker_is_skipped(self):
+        """CC 2.1.346 形态：指令句前带 <tools-used-before-summary> 压缩占位块.
+
+        线上取证的探测文本无载荷，剥离占位块后应识别为探测指令并跳过，
+        不得把指令句本身落成标题（#363 之前 28 个会话被写成垃圾标题）。
+        """
+        probe = (
+            "<tools-used-before-summary>unreadable-tools-used-before-summary"
+            "</tools-used-before-summary> Write the title in the predominant "
+            "language of the session — a stray word or code token in another "
+            "language doesn't change it, and neither does the English of these "
+            "instructions."
+        )
+        # 仅探测消息：不产出标题，留给后续请求延迟补写
+        assert (
+            _extract_session_title(
+                self._build_request([{"role": "user", "content": probe}])
+            )
+            == ""
+        )
+        # 探测消息在前、真实输入在后：取真实输入
+        req = self._build_request(
+            [
+                {"role": "user", "content": probe},
+                {"role": "user", "content": "修复 dashboard 会话标题问题"},
+            ]
+        )
+        assert _extract_session_title(req) == "修复 dashboard 会话标题问题"
+
+    def test_probe_marker_inside_system_reminder_strips_to_payload(self):
+        """占位块裹在 <system-reminder> 内的形态：剥离后指令句回到行首，载荷可取."""
+        cleaned = sanitize_user_text(
+            "<system-reminder>\n<tools-used-before-summary>x</tools-used-before-summary>"
+            "\n</system-reminder>\nWrite the title in the predominant language "
+            "of the session — a stray word or code token in another language "
+            "doesn't change it, and neither does the English of these instructions. "
+            "修复 dashboard 会话标题问题"
+        )
+        assert extract_session_probe_payload(cleaned) == "修复 dashboard 会话标题问题"
+
     @staticmethod
     def _build_request(messages: list[dict]):
         from coding.proxy.compat.canonical import build_canonical_request

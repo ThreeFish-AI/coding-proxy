@@ -33,7 +33,7 @@ _NOISE_TAG_PATTERN = re.compile(
     r"local-command-stdout|local-command-stderr|"
     r"bash-input|bash-stdout|bash-stderr|"
     r"ide_selection|ide_opened_file|stdin|system_instruction|session|"
-    r"artifactMetadata|thinking)\b[^>]*>"
+    r"artifactMetadata|thinking|tools-used-before-summary)\b[^>]*>"
     r".*?</(?P=tag)>",
     flags=re.DOTALL | re.IGNORECASE,
 )
@@ -291,6 +291,9 @@ def _extract_injected_prompt_title(cleaned: str) -> str | None:
 # 原文时剥离指令取载荷；纯指令无载荷时跳过该条，待延迟补写回填。
 # 此前靠 title_exempt_prefixes 配置豁免（且 <session> 前缀形态漏匹配，
 # 历史库残留 256 条垃圾标题），现收敛为代码内建识别，配置可清零。
+# CC 2.1.346 起压缩后续跑的会话，探测文本在指令句前多出
+# <tools-used-before-summary> 压缩占位块；该块已入 _NOISE_TAG_PATTERN 白名单
+# 剥离，剥离后指令句回到行首，识别锚点无需放宽。
 _PROBE_SESSION_TAG_PREFIX = re.compile(r"^\s*<session\b[^>]*>\s*", re.IGNORECASE)
 _PROBE_INSTRUCTION_OPEN = re.compile(r"^\s*Write the title in\b", re.IGNORECASE)
 # 指令块句尾锚定（当前两代模板 + legacy 逗号变体）；未命中的未知变体
