@@ -1,8 +1,8 @@
 """用量配额守卫单元测试."""
 
-import time
 from unittest.mock import patch
 
+from coding.proxy import clock
 from coding.proxy.routing.quota_guard import QuotaGuard
 
 
@@ -47,14 +47,14 @@ def test_exceeding_threshold_triggers_exceeded():
 
 def test_window_expiry_restores_within_quota():
     qg = _make_guard(token_budget=1000, threshold_percent=99.0, window_seconds=10)
-    base = time.monotonic()
-    with patch("coding.proxy.routing.quota_guard.time") as mock_time:
-        mock_time.monotonic.return_value = base
+    base = clock.monotonic()
+    with patch("coding.proxy.clock.monotonic") as mock_monotonic:
+        mock_monotonic.return_value = base
         qg.record_usage(995)
         assert qg.can_use_primary() is False
 
         # 窗口滑出后用量归零
-        mock_time.monotonic.return_value = base + 11
+        mock_monotonic.return_value = base + 11
         assert qg.can_use_primary() is True
         assert qg.get_info()["state"] == "within_quota"
 
@@ -69,14 +69,14 @@ def test_notify_cap_error_triggers_exceeded():
 
 def test_probe_allowed_after_interval():
     qg = _make_guard(probe_interval_seconds=10)
-    base = time.monotonic()
-    with patch("coding.proxy.routing.quota_guard.time") as mock_time:
-        mock_time.monotonic.return_value = base
+    base = clock.monotonic()
+    with patch("coding.proxy.clock.monotonic") as mock_monotonic:
+        mock_monotonic.return_value = base
         qg.notify_cap_error()
         assert qg.can_use_primary() is False
 
         # probe_interval 后允许探测
-        mock_time.monotonic.return_value = base + 11
+        mock_monotonic.return_value = base + 11
         assert qg.can_use_primary() is True
         # 第二次调用仍然 False（探测已消耗）
         assert qg.can_use_primary() is False
@@ -133,18 +133,18 @@ def test_reset_does_not_delay_probe_when_over_budget():
     qg = _make_guard(
         token_budget=1000, threshold_percent=99.0, probe_interval_seconds=300
     )
-    base = time.monotonic()
-    with patch("coding.proxy.routing.quota_guard.time") as mock_time:
-        mock_time.monotonic.return_value = base
+    base = clock.monotonic()
+    with patch("coding.proxy.clock.monotonic") as mock_monotonic:
+        mock_monotonic.return_value = base
         qg.record_usage(995)
         assert qg.can_use_primary() is False  # → EXCEEDED，_last_probe = base
 
         # 距下次探测仅剩 10s 时复位
-        mock_time.monotonic.return_value = base + 290
+        mock_monotonic.return_value = base + 290
         qg.reset()
 
         # 原定探测点（base+300）之后应照常放行探测，而非被推到 base+590
-        mock_time.monotonic.return_value = base + 301
+        mock_monotonic.return_value = base + 301
         assert qg.can_use_primary() is True
 
 
@@ -153,15 +153,15 @@ def test_reset_still_clears_cap_stall_when_over_budget():
     qg = _make_guard(
         token_budget=1000, threshold_percent=99.0, probe_interval_seconds=300
     )
-    base = time.monotonic()
-    with patch("coding.proxy.routing.quota_guard.time") as mock_time:
-        mock_time.monotonic.return_value = base
+    base = clock.monotonic()
+    with patch("coding.proxy.clock.monotonic") as mock_monotonic:
+        mock_monotonic.return_value = base
         qg.record_usage(995)
         qg.notify_cap_error(retry_after_seconds=3600)  # 探测间隔被拉到 3960s
         assert qg.can_use_primary() is False
 
         qg.reset()
-        mock_time.monotonic.return_value = base + 301
+        mock_monotonic.return_value = base + 301
         # 若 _effective_probe_interval 未还原为 300，此处仍会被拒
         assert qg.can_use_primary() is True
 

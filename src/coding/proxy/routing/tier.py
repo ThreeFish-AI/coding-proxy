@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import logging
-import time
 from dataclasses import dataclass, field
 
+from .. import clock
 from ..vendors.base import BaseVendor
 from .circuit_breaker import CircuitBreaker, CircuitState
 from .quota_guard import QuotaGuard, QuotaState
@@ -24,7 +24,7 @@ class VendorTier:
     weekly_quota_guard: QuotaGuard | None = field(default=None)
     retry_config: RetryConfig | None = field(default=None)
 
-    # Rate Limit 精确截止时间（monotonic timestamp），0 表示无限制
+    # Rate Limit 精确截止时间（clock.monotonic() 时间戳），0 表示无限制
     _rate_limit_deadline: float = field(default=0.0, repr=False)
 
     @property
@@ -39,12 +39,12 @@ class VendorTier:
     @property
     def rate_limit_remaining_seconds(self) -> float:
         """Rate limit 剩余等待秒数（<= 0 表示已到期）."""
-        return max(0.0, self._rate_limit_deadline - time.monotonic())
+        return max(0.0, self._rate_limit_deadline - clock.monotonic())
 
     @property
     def is_rate_limited(self) -> bool:
         """是否处于 rate limit 冷却期."""
-        return self._rate_limit_deadline > time.monotonic()
+        return self._rate_limit_deadline > clock.monotonic()
 
     def can_execute(self) -> bool:
         """综合判断此层是否可用."""
@@ -104,7 +104,7 @@ class VendorTier:
             logger.info(
                 "Tier %s: rate limit deadline updated, %.1fs remaining",
                 self.name,
-                rate_limit_deadline - time.monotonic(),
+                rate_limit_deadline - clock.monotonic(),
             )
 
     async def can_execute_with_health_check(self) -> bool:
@@ -164,7 +164,7 @@ class VendorTier:
                 f"failures={cb_info['failure_count']}"
             )
         if self._rate_limit_deadline > 0:
-            waited = int(time.monotonic() - self._rate_limit_deadline)
+            waited = int(clock.monotonic() - self._rate_limit_deadline)
             probe_context_parts.append(f"rate_limit_waited={waited}s")
         probe_context = (
             " (" + ", ".join(probe_context_parts) + ")" if probe_context_parts else ""
@@ -195,7 +195,7 @@ class VendorTier:
 
     def get_rate_limit_info(self) -> dict:
         """获取 rate limit deadline 状态信息."""
-        now = time.monotonic()
+        now = clock.monotonic()
         remaining = max(0.0, self._rate_limit_deadline - now)
         return {
             "is_rate_limited": self._rate_limit_deadline > now,

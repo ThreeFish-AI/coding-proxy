@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from collections import deque
 from enum import Enum
+
+from .. import clock
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +99,7 @@ class QuotaGuard:
                     self._window_label,
                 )
                 return True
-            now = time.monotonic()
+            now = clock.monotonic()
             if now - self._last_probe >= self._effective_probe_interval:
                 self._last_probe = now
                 logger.info(
@@ -113,7 +114,7 @@ class QuotaGuard:
         if not self._enabled or tokens <= 0:
             return
         with self._lock:
-            self._entries.append((time.monotonic(), tokens))
+            self._entries.append((clock.monotonic(), tokens))
             self._total += tokens
 
     def record_primary_success(self) -> None:
@@ -157,7 +158,7 @@ class QuotaGuard:
         if not self._enabled or total_tokens <= 0:
             return
         with self._lock:
-            midpoint = time.monotonic() - self._window / 2
+            midpoint = clock.monotonic() - self._window / 2
             self._entries.append((midpoint, total_tokens))
             self._total += total_tokens
             if vendor:
@@ -226,7 +227,7 @@ class QuotaGuard:
 
     def _expire(self) -> None:
         """清除超出时间窗口的条目."""
-        cutoff = time.monotonic() - self._window
+        cutoff = clock.monotonic() - self._window
         while self._entries and self._entries[0][0] < cutoff:
             _, tokens = self._entries.popleft()
             self._total -= tokens
@@ -237,4 +238,4 @@ class QuotaGuard:
             self._cap_error_active = False
             self._effective_probe_interval = self._probe_interval
         elif new_state == QuotaState.QUOTA_EXCEEDED:
-            self._last_probe = time.monotonic()
+            self._last_probe = clock.monotonic()

@@ -1243,7 +1243,7 @@ async def test_primary_success_no_failover():
 @pytest.mark.asyncio
 async def test_rate_limit_deadline_prevents_premature_probe():
     """CB HALF_OPEN 但 rate limit deadline 未到期 → 不探测，直达终端."""
-    import time
+    from coding.proxy import clock
 
     b0 = FakeVendor("anthropic", VendorResponse(status_code=200))
     b1 = FakeVendor("zhipu", VendorResponse(status_code=200))
@@ -1253,7 +1253,7 @@ async def test_rate_limit_deadline_prevents_premature_probe():
 
     tier0 = VendorTier(vendor=b0, circuit_breaker=cb0)
     # 设置一个远未到期的 deadline
-    tier0._rate_limit_deadline = time.monotonic() + 300
+    tier0._rate_limit_deadline = clock.monotonic() + 300
 
     router = RequestRouter([tier0, VendorTier(vendor=b1)])
     resp = await router.route_message(_body(), _headers())
@@ -1266,7 +1266,7 @@ async def test_rate_limit_deadline_prevents_premature_probe():
 @pytest.mark.asyncio
 async def test_rate_limit_deadline_allows_probe_after_expiry():
     """rate limit deadline 已过期 → 允许探测，恢复正常路由."""
-    import time
+    from coding.proxy import clock
 
     b0 = FakeVendor(
         "anthropic", VendorResponse(status_code=200, usage=UsageInfo(input_tokens=10))
@@ -1278,7 +1278,7 @@ async def test_rate_limit_deadline_allows_probe_after_expiry():
 
     tier0 = VendorTier(vendor=b0, circuit_breaker=cb0)
     # 设置已过期的 deadline
-    tier0._rate_limit_deadline = time.monotonic() - 1
+    tier0._rate_limit_deadline = clock.monotonic() - 1
 
     router = RequestRouter([tier0, VendorTier(vendor=b1)])
     resp = await router.route_message(_body(), _headers())

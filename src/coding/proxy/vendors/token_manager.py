@@ -17,6 +17,8 @@ from abc import ABC, abstractmethod
 
 import httpx
 
+from .. import clock
+
 # noqa: F401
 from ..model.token import (
     TokenAcquireError,
@@ -58,12 +60,12 @@ class BaseTokenManager(ABC):
         Raises:
             TokenAcquireError: 获取失败
         """
-        if self._access_token and time.monotonic() < self._expires_at:
+        if self._access_token and clock.monotonic() < self._expires_at:
             return self._access_token
 
         async with self._lock:
             # Double-check after acquiring lock
-            if self._access_token and time.monotonic() < self._expires_at:
+            if self._access_token and clock.monotonic() < self._expires_at:
                 return self._access_token
             try:
                 token, expires_in = await self._acquire()
@@ -76,7 +78,7 @@ class BaseTokenManager(ABC):
                 self._record_error(wrapped)
                 raise wrapped from exc
             self._access_token = token
-            self._expires_at = time.monotonic() + expires_in - self._REFRESH_MARGIN
+            self._expires_at = clock.monotonic() + expires_in - self._REFRESH_MARGIN
             self._clear_error()
             return self._access_token
 
