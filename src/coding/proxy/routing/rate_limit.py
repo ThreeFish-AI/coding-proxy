@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
-import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
+
+from .. import clock
 
 logger = logging.getLogger(__name__)
 
@@ -17,8 +18,8 @@ class RateLimitInfo:
     """从 429 响应中提取的速率限制信息."""
 
     retry_after_seconds: float | None = None
-    requests_reset_at: float | None = None  # monotonic timestamp
-    tokens_reset_at: float | None = None  # monotonic timestamp
+    requests_reset_at: float | None = None  # clock.monotonic() 时间戳
+    tokens_reset_at: float | None = None  # clock.monotonic() 时间戳
     is_cap_error: bool = False
 
 
@@ -77,7 +78,7 @@ def compute_effective_retry_seconds(info: RateLimitInfo) -> float | None:
     if info.retry_after_seconds is not None:
         candidates.append(info.retry_after_seconds * 1.1)
 
-    now = time.monotonic()
+    now = clock.monotonic()
     if info.requests_reset_at is not None:
         remaining = info.requests_reset_at - now
         if remaining > 0:
@@ -101,7 +102,7 @@ def compute_rate_limit_deadline(info: RateLimitInfo) -> float | None:
     取所有可用时间信号中的最大值，并加 10% 安全余量。
     """
     candidates: list[float] = []
-    now = time.monotonic()
+    now = clock.monotonic()
 
     if info.retry_after_seconds is not None:
         candidates.append(now + info.retry_after_seconds * 1.1)
@@ -153,7 +154,7 @@ def _parse_reset_time(value: str) -> float | None:
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=UTC)
         remaining = (dt - datetime.now(UTC)).total_seconds()
-        return time.monotonic() + max(0, remaining)
+        return clock.monotonic() + max(0, remaining)
     except (ValueError, TypeError):
         logger.warning("Cannot parse reset time: %s", value)
         return None

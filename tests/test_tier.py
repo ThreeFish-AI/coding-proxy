@@ -1,10 +1,10 @@
 """VendorTier 单元测试."""
 
-import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from coding.proxy import clock
 from coding.proxy.routing.circuit_breaker import CircuitBreaker, CircuitState
 from coding.proxy.routing.quota_guard import QuotaGuard
 from coding.proxy.routing.tier import VendorTier
@@ -174,7 +174,7 @@ def test_record_failure_sets_deadline():
     """record_failure 设置 rate limit deadline."""
     cb = CircuitBreaker(failure_threshold=1)
     tier = VendorTier(vendor=_make_vendor(), circuit_breaker=cb)
-    future = time.monotonic() + 60
+    future = clock.monotonic() + 60
     tier.record_failure(rate_limit_deadline=future)
     assert tier.is_rate_limited
     assert tier.rate_limit_remaining_seconds > 59
@@ -183,7 +183,7 @@ def test_record_failure_sets_deadline():
 def test_record_failure_keeps_later_deadline():
     """多次 failure 保留更远的 deadline."""
     tier = VendorTier(vendor=_make_vendor(), circuit_breaker=CircuitBreaker())
-    now = time.monotonic()
+    now = clock.monotonic()
     tier.record_failure(rate_limit_deadline=now + 60)
     tier.record_failure(rate_limit_deadline=now + 30)  # 更早的 deadline
     assert tier.rate_limit_remaining_seconds > 59  # 保留更远的
@@ -199,7 +199,7 @@ def test_record_failure_without_deadline_no_change():
 def test_record_success_clears_deadline():
     """成功请求清除 rate limit deadline."""
     tier = VendorTier(vendor=_make_vendor(), circuit_breaker=CircuitBreaker())
-    tier.record_failure(rate_limit_deadline=time.monotonic() + 60)
+    tier.record_failure(rate_limit_deadline=clock.monotonic() + 60)
     assert tier.is_rate_limited
     tier.record_success(100)
     assert not tier.is_rate_limited
@@ -208,7 +208,7 @@ def test_record_success_clears_deadline():
 def test_reset_rate_limit_clears_deadline():
     """手动重置清除 deadline."""
     tier = VendorTier(vendor=_make_vendor())
-    tier._rate_limit_deadline = time.monotonic() + 999
+    tier._rate_limit_deadline = clock.monotonic() + 999
     tier.reset_rate_limit()
     assert not tier.is_rate_limited
 
@@ -224,7 +224,7 @@ def test_get_rate_limit_info_no_limit():
 def test_get_rate_limit_info_active():
     """活跃 rate limit 时返回正确结构."""
     tier = VendorTier(vendor=_make_vendor())
-    tier._rate_limit_deadline = time.monotonic() + 120
+    tier._rate_limit_deadline = clock.monotonic() + 120
     info = tier.get_rate_limit_info()
     assert info["is_rate_limited"] is True
     assert info["remaining_seconds"] > 119
@@ -241,7 +241,7 @@ async def test_health_check_blocked_by_deadline():
     cb = CircuitBreaker(failure_threshold=1)
     tier = VendorTier(vendor=vendor, circuit_breaker=cb)
 
-    tier._rate_limit_deadline = time.monotonic() + 300
+    tier._rate_limit_deadline = clock.monotonic() + 300
 
     result = await tier.can_execute_with_health_check()
     assert result is False
@@ -257,7 +257,7 @@ async def test_health_check_allowed_after_deadline():
     cb.record_failure()  # → OPEN → 立即 HALF_OPEN (recovery=0)
     tier = VendorTier(vendor=vendor, circuit_breaker=cb)
 
-    tier._rate_limit_deadline = time.monotonic() - 1  # 已过期
+    tier._rate_limit_deadline = clock.monotonic() - 1  # 已过期
 
     result = await tier.can_execute_with_health_check()
     assert result is True
@@ -372,7 +372,7 @@ def test_record_failure_with_retry_after_forces_cb_open():
     # 模拟 429 响应：单次 record_failure 即应打开 CB
     tier.record_failure(
         retry_after_seconds=60.0,
-        rate_limit_deadline=time.monotonic() + 66,
+        rate_limit_deadline=clock.monotonic() + 66,
     )
 
     assert cb.state == CircuitState.OPEN  # 核心断言：单次即 OPEN
@@ -407,7 +407,7 @@ def test_record_failure_429_cb_open_and_rl_deadline_consistent():
     cb = CircuitBreaker(failure_threshold=3)
     tier = VendorTier(vendor=_make_vendor("anthropic"), circuit_breaker=cb)
 
-    future = time.monotonic() + 66
+    future = clock.monotonic() + 66
     tier.record_failure(
         is_cap_error=False,
         retry_after_seconds=60.0,

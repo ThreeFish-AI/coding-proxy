@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import time
 
 import httpx
 import pytest
 
+from coding.proxy import clock
 from coding.proxy.vendors.token_manager import BaseTokenManager, TokenAcquireError
 
 
@@ -187,5 +187,18 @@ async def test_refresh_margin():
     tm = _MarginManager()
     await tm.get_token()
     # expires_at 应该约等于 now + 100
-    expected = time.monotonic() + 100
+    expected = clock.monotonic() + 100
     assert abs(tm._expires_at - expected) < 2.0
+
+
+@pytest.mark.asyncio
+async def test_cached_token_expires_across_system_sleep(monkeypatch):
+    """睡眠跨过有效期后，缓存 token 须视为过期并重新获取."""
+    now = 1000.0
+    monkeypatch.setattr(clock, "monotonic", lambda: now)
+    tm = _StubTokenManager([("token_1", 3600.0), ("token_2", 3600.0)])
+    assert await tm.get_token() == "token_1"
+
+    now += 3600  # 越过 expires_in - _REFRESH_MARGIN
+    assert await tm.get_token() == "token_2"
+    assert tm._call_count == 2

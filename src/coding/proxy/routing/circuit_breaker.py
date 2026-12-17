@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from enum import Enum
+
+from .. import clock
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +98,7 @@ class CircuitBreaker:
         with self._lock:
             self._failure_count += 1
             self._success_count = 0
-            self._last_failure_time = time.monotonic()
+            self._last_failure_time = clock.monotonic()
 
             if self._state == CircuitState.HALF_OPEN:
                 self._transition_to(CircuitState.OPEN)
@@ -171,7 +172,7 @@ class CircuitBreaker:
             return
         if self._last_failure_time is None:
             return
-        elapsed = time.monotonic() - self._last_failure_time
+        elapsed = clock.monotonic() - self._last_failure_time
         if elapsed >= self._current_recovery:
             self._transition_to(CircuitState.HALF_OPEN)
             elapsed_s = int(elapsed)
