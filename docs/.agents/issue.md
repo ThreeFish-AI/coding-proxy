@@ -36,6 +36,7 @@
 | I-024 | 非 loopback 部署管理面只有本地 admin token；server.remote_admin=deny/token 按远程判定管控 Dashboard 与管理 API | ✅ 已完成 | 2026-12-05 | [详情](#I-024) |
 | I-025 | 发布手册仍按已删除的 promote.yml 编写，另有 4 处断链 / 断锚；按现行单一流水线重写 | ✅ 已完成 | 2026-12-05 | [详情](#I-025) |
 | I-026 | 订阅状态面板 Claude 被动采集真机回访（部署后回访）；v0.6.17 实测三家在位，Claude 行按预期等待首个订阅请求 | ✅ 已完成 | 2026-12-05 | [详情](#I-026) |
+| I-027 | 合盖睡眠后熔断迟迟不到期，开盖仍报 400「无可用供应商层级」；熔断 / 限速 / 配额 / token 过期改用计入睡眠的时钟 | ✅ 已完成 | 2026-12-17 | [详情](#I-027) |
 
 ---
 
@@ -850,3 +851,35 @@ Overview「订阅状态」卡片的 Claude Code 行走 unified ratelimit 响应�
 **后续防范**
 
 被动采集类指标的真机验证要在「重启后且有真实流量」的窗口内做，否则只能验证到空态。
+
+---
+
+<a id="I-027"></a>
+## I-027：合盖睡眠后熔断迟迟不到期；熔断 / 限速 / 配额 / token 过期改用计入睡眠的时钟
+
+**问题描述**
+
+2026-12-17 合盖期间，CC 会话在 08:37 的一次 DarkWake 里发出 `/compact`，此时 DNS 不通，zhipu、anthropic 两层先后熔断（zhipu 退避到 1920s，anthropic 300s）。10:05 开盖时墙钟已过去 92 分钟，10:09 发「继续」仍收到 400「无可用供应商层级」，手动 `POST /api/reset` 后才恢复。
+
+**表因根因**
+
+表因：anthropic 熔断器按 300s 倒计时，开盖时只走了约 260s（几次 DarkWake 加开盖后 4 分钟）。根因：熔断恢复、限速截止、配额窗口与 token 过期都用 `time.monotonic()` 计时，它在 macOS 上是 `mach_absolute_time()`，在 Linux 上是 `CLOCK_MONOTONIC`，都不计系统睡眠时间，合盖多久就少算多久。
+
+**处理方式**
+
+新增 [`clock.py`](../../src/coding/proxy/clock.py)：`clock.monotonic()` 在 macOS 读 `CLOCK_MONOTONIC`（clock_gettime(3) 写明睡眠期间继续递增），在 Linux 读 `CLOCK_BOOTTIME`（含 suspend），其他平台或 clock 不可用时退回 `time.monotonic()`。`circuit_breaker`、`tier`、`rate_limit`、`quota_guard`、`token_manager` 共 18 处改用它，[routing.md](../arch/routing.md) 补了计时口径。本机开机后 pmset 只记录到一次约 24s 的合盖睡眠，两个时钟相差 16.6s。
+
+验证：新增 `tests/test_clock.py`（平台选钟，外加 macOS / Linux 真机断言）和两条睡眠回归用例（熔断、token）；把实现临时换回 `time.monotonic()` 后两条回归用例都失败。另有 13 条旧测试拿 `time.monotonic()` 当基准，在 macOS 上差出 16.6s 而失败，已统一改用 `clock.monotonic()`。全量 2525 passed。真机合盖回归没做，需要人工合盖 5 分钟以上再发请求。
+
+**后续防范**
+
+- 存下来再拿来比较的时间戳，产生和比较必须用同一个时钟：熔断、限速、配额、过期类计时一律用 `clock.monotonic()`，测试也以它为基准，patch 目标是 `coding.proxy.clock.monotonic`；
+- 只量"运行了多久"的耗时（请求 duration、CLI 等待）继续用 `time.monotonic()`。
+
+**同类问题影响与处理注意事项**
+
+- 修复随下一个版本发布（当时生产代理为 PyPI 0.6.24），升级重启前合盖仍会复现，临时办法是开盖后在 Dashboard 点「状态复位」（`POST /api/reset`）；
+- 所有层级都失败或被跳过时（如睡眠中断网的 ConnectError），请求不写 usage_log，Dashboard 上看不到，本次未处理；
+- 同日会话从 Sessions 页消失是另一个原因：Orca 在开机后过早拉起 CC，进程环境缺 `~/.zshrc` 里的 `ANTHROPIC_BASE_URL`，直连了官方 API（transcript 的 `api-request-route.provider` 为 `anthropic`，回复带 `req_` id）。已在 `~/.claude/settings.json` 的 `env` 兜底，与代理代码无关；
+- `subscription_status`、`subscription_signals`、`auth/runtime`、`concurrency` 仍用 `time.monotonic()`：都是缓存 TTL、活动信号、"多久前"展示与 10s 峰值窗口，睡眠后最多显示一段旧数据，不影响路由；
+- Windows 仍走 `time.monotonic()`，是否计入睡眠没测。
