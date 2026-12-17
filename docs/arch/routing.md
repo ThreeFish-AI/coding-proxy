@@ -57,7 +57,7 @@ class VendorTier:
 | `can_execute_with_health_check()`                                        | 三层恢复门控：Rate Limit Deadline → Health Check → Cautious Probe         |
 | `record_success(usage_tokens)`                                           | CB.record_success() + QG/WQG 探测恢复 + 用量记录 + 清除 RL deadline       |
 | `record_failure(is_cap_error, retry_after_seconds, rate_limit_deadline)` | CB.record_failure(+retry) + 若 cap error 则通知 QG/WQG + 更新 RL deadline |
-| `is_rate_limited`                                                        | `_rate_limit_deadline > time.monotonic()`                                 |
+| `is_rate_limited`                                                        | `_rate_limit_deadline > clock.monotonic()`                                |
 
 > **设计模式**：Composite 模式，参见 [设计模式 -- Composite](./design-patterns.md#composite)
 
@@ -151,6 +151,8 @@ class VendorTier:
 **文件**：[`routing/circuit_breaker.py`](../../src/coding/proxy/routing/circuit_breaker.py)
 
 状态机：CLOSED → OPEN → HALF_OPEN → CLOSED，含指数退避。
+
+恢复计时、Rate Limit 截止时间、QuotaGuard 滑动窗口与 Token 过期时间统一取 [`clock.monotonic()`](../../src/coding/proxy/clock.py)：macOS 用 `CLOCK_MONOTONIC`，Linux 用 `CLOCK_BOOTTIME`，系统睡眠期间照常计时。`time.monotonic()` 不计睡眠，合盖一小时后熔断仍按睡前进度倒计时，唤醒后会继续拒绝请求。
 
 > **参数默认值**：参见 [配置参考 -- CircuitBreakerConfig](./config-reference.md#elastic-params)
 >

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 import httpx
 from fastapi.testclient import TestClient
 
+from coding.proxy import clock
 from coding.proxy.config.schema import ProxyConfig
 from coding.proxy.server.app import create_app
 from coding.proxy.vendors.base import UsageInfo, VendorResponse
@@ -1063,7 +1064,7 @@ def test_reset_reorder_also_resets_circuit_breaker_and_rate_limit():
 
     # 手动触发熔断器失败并设置 rate limit
     router.tiers[0].record_failure(retry_after_seconds=300)
-    router.tiers[0]._rate_limit_deadline = 999999.0
+    router.tiers[0]._rate_limit_deadline = clock.monotonic() + 999_999
     assert not router.tiers[0].can_execute()
 
     with TestClient(app) as client:
@@ -1256,7 +1257,7 @@ def test_tier_order_preserves_circuit_breaker_and_rate_limit():
     router = app.state.router
     target = router.tiers[0]
     target.record_failure(retry_after_seconds=300)
-    target._rate_limit_deadline = 999_999.0
+    target._rate_limit_deadline = clock.monotonic() + 999_999
     assert not target.can_execute()
 
     with TestClient(app) as client:

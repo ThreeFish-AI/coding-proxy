@@ -1,5 +1,6 @@
 """熔断器状态转换单元测试."""
 
+from coding.proxy import clock
 from coding.proxy.routing.circuit_breaker import CircuitBreaker, CircuitState
 
 
@@ -106,9 +107,7 @@ def test_force_open_in_half_open_stays_same_behavior():
     assert cb.state == CircuitState.OPEN
 
     # 手动推进到 HALF_OPEN（将 last_failure_time 往前推超过 recovery）
-    import time as _time
-
-    cb._last_failure_time = _time.monotonic() - cb._recovery_timeout - 1
+    cb._last_failure_time = clock.monotonic() - cb._recovery_timeout - 1
     assert cb.state == CircuitState.HALF_OPEN
 
     # HALF_OPEN 下任意失败（含 force_open）都应立即回到 OPEN
@@ -153,3 +152,18 @@ def test_force_open_with_small_hint_overrides_current():
     cb.record_failure(retry_after_seconds=10.0, force_open=True)
     info = cb.get_info()
     assert info["current_recovery_seconds"] == 10.0
+
+
+def test_open_recovers_by_clock_after_system_sleep(monkeypatch):
+    """睡眠期间 time.monotonic 不走：OPEN 恢复须按计入睡眠的 clock 计时."""
+    now = 1000.0
+    monkeypatch.setattr(clock, "monotonic", lambda: now)
+    cb = CircuitBreaker(failure_threshold=1, recovery_timeout_seconds=300)
+    cb.record_failure()
+    assert cb.state == CircuitState.OPEN
+
+    now += 299
+    assert cb.state == CircuitState.OPEN
+    # 合盖累计 301s：只有 clock 前进，time.monotonic 几乎没动
+    now += 2
+    assert cb.state == CircuitState.HALF_OPEN

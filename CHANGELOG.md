@@ -2,6 +2,14 @@
 
 本文件基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 规范维护，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.6.25](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.25) - 2026-12-17
+
+> 本版主轴：熔断、限速、配额与 token 过期改为计入系统睡眠时间，合盖唤醒后不再因熔断未到期持续报 400「无可用供应商层级」。
+
+- fix(routing): **合盖睡眠后熔断按实际经过的时间恢复**（#365）：此前熔断恢复、限速截止、配额滑动窗口与 OAuth token 过期都用 `time.monotonic()` 计时，它在 macOS 上是 `mach_absolute_time()`、在 Linux 上是 `CLOCK_MONOTONIC`，系统睡眠期间都不走，合盖前触发的熔断要等清醒时间凑够恢复时长才到期（实测合盖 92 分钟后，300s 的熔断只计了约 260s，开盖仍报 400，要手动「状态复位」）。现统一改用新增的 `clock.monotonic()`：macOS 取 `CLOCK_MONOTONIC`、Linux 取 `CLOCK_BOOTTIME`，都计入睡眠时间，其他平台退回 `time.monotonic()`；Copilot / Antigravity 的 token 在睡眠中跨过有效期后同样按过期处理，不再把过期 token 发给上游；请求耗时统计不变；
+- test: 新增平台选钟用例（含 macOS / Linux 真机断言）与熔断、token 两条睡眠回归用例，既有测试的时间基准统一改为 `clock.monotonic()`；
+- docs: [routing.md](docs/arch/routing.md) 补计时口径，[design-patterns.md](docs/arch/design-patterns.md) 同步代码片段；
+
 ## [v0.6.24](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.24) - 2026-12-17
 
 > 本版主轴：修复 Claude Code 2.1.346 起新会话标题被写成命名指令文本的回归。

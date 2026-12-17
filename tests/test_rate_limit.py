@@ -1,7 +1,6 @@
 """rate_limit 模块单元测试."""
 
-import time
-
+from coding.proxy import clock
 from coding.proxy.routing.rate_limit import (
     RateLimitInfo,
     compute_effective_retry_seconds,
@@ -15,7 +14,7 @@ from coding.proxy.routing.rate_limit import (
 def test_compute_deadline_from_retry_after():
     """retry_after_seconds → monotonic deadline."""
     info = RateLimitInfo(retry_after_seconds=60.0)
-    now = time.monotonic()
+    now = clock.monotonic()
     deadline = compute_rate_limit_deadline(info)
     assert deadline is not None
     # 60 * 1.1 = 66 秒后
@@ -24,7 +23,7 @@ def test_compute_deadline_from_retry_after():
 
 def test_compute_deadline_from_reset_timestamps():
     """requests_reset_at/tokens_reset_at → deadline（取最大值）."""
-    now = time.monotonic()
+    now = clock.monotonic()
     info = RateLimitInfo(
         requests_reset_at=now + 120,
         tokens_reset_at=now + 300,
@@ -43,7 +42,7 @@ def test_compute_deadline_none_when_no_info():
 
 def test_compute_deadline_ignores_past_timestamps():
     """已过期的 reset timestamp 被忽略."""
-    now = time.monotonic()
+    now = clock.monotonic()
     info = RateLimitInfo(
         requests_reset_at=now - 10,  # 已过期
         retry_after_seconds=30.0,
@@ -56,7 +55,7 @@ def test_compute_deadline_ignores_past_timestamps():
 
 def test_compute_deadline_all_past_returns_none():
     """所有时间戳都已过期 → None."""
-    now = time.monotonic()
+    now = clock.monotonic()
     info = RateLimitInfo(
         requests_reset_at=now - 100,
         tokens_reset_at=now - 50,
@@ -66,7 +65,7 @@ def test_compute_deadline_all_past_returns_none():
 
 def test_compute_deadline_takes_max_of_all_signals():
     """多信号并存时取最大值."""
-    now = time.monotonic()
+    now = clock.monotonic()
     info = RateLimitInfo(
         retry_after_seconds=10.0,  # → now + 11
         requests_reset_at=now + 200,  # → now + 220

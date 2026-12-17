@@ -320,7 +320,7 @@ classDiagram
 | `can_execute_with_health_check()`                                        | 三层恢复门控：Rate Limit Deadline → Health Check → Cautious Probe         |
 | `record_success(usage_tokens)`                                           | CB.record_success() + QG/WQG 探测恢复 + 用量记录 + 清除 RL deadline       |
 | `record_failure(is_cap_error, retry_after_seconds, rate_limit_deadline)` | CB.record_failure(+retry) + 若 cap error 则通知 QG/WQG + 更新 RL deadline |
-| `is_rate_limited`                                                        | `_rate_limit_deadline > time.monotonic()`                                 |
+| `is_rate_limited`                                                        | `_rate_limit_deadline > clock.monotonic()`                                |
 
 ---
 
@@ -372,12 +372,12 @@ stateDiagram-v2
 
 ```python
 # 快速路径（无锁）
-if self._access_token and time.monotonic() < self._expires_at:
+if self._access_token and clock.monotonic() < self._expires_at:
     return self._access_token
 
 # 慢路径（加锁后二次检查）
 async with self._lock:
-    if self._access_token and time.monotonic() < self._expires_at:
+    if self._access_token and clock.monotonic() < self._expires_at:
         return self._access_token
     await self._exchange()  # 或 self._refresh()
 ```
