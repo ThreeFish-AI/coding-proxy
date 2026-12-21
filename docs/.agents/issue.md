@@ -37,6 +37,7 @@
 | I-025 | 发布手册仍按已删除的 promote.yml 编写，另有 4 处断链 / 断锚；按现行单一流水线重写 | ✅ 已完成 | 2026-12-05 | [详情](#I-025) |
 | I-026 | 订阅状态面板 Claude 被动采集真机回访（部署后回访）；v0.6.17 实测三家在位，Claude 行按预期等待首个订阅请求 | ✅ 已完成 | 2026-12-05 | [详情](#I-026) |
 | I-027 | 合盖睡眠后熔断迟迟不到期，开盖仍报 400「无可用供应商层级」；熔断 / 限速 / 配额 / token 过期改用计入睡眠的时钟 | ✅ 已完成 | 2026-12-17 | [详情](#I-027) |
+| I-028 | Sessions 页标题被 Orca 注入模板占位（上下文续接、派发 worker、跨 Agent 交接、记忆整理等）；推导器加 Orca 拆包，历史 39 条按转录回填 | ✅ 已完成 | 2026-12-21 | [详情](#I-028) |
 
 ---
 
@@ -652,7 +653,7 @@ Sessions 页的 Title 列与展开详情对 Antigravity 会话恒显示「–」
 
 **同类问题影响与处理注意事项**
 
-标题取的是首条用户请求原文（本机首回合中位数约 211 字符），不是摘要，152px 列宽下靠悬停看全文。拿不到标题的形态：sub-agent 轨迹（无壳）、上下文压缩后才被 proxy 看到的长会话（首条 user 文本以 `<COMPACTED_HISTORY>` 开头）、首回合只有图片；这些靠 DEBUG 原因码取证后再扩规则（#329）。升级前已存在的未压缩会话续聊一轮即自动补写。`scripts/backfill_session_titles.py` 只读 CC 转录，不能用来回填 antigravity 会话。客户端自带的会话标题（`Conversation ID: <uuid>, Title: <title>`）只采证不采用（#326）。gateway 对 executor 私有函数的依赖待抽模块解除（#328）；Sessions 页对非 cc 会话的渲染缺陷见 #327。
+标题取的是首条用户请求原文（本机首回合中位数约 211 字符），不是摘要，152px 列宽下靠悬停看全文。拿不到标题的形态：sub-agent 轨迹（无壳）、上下文压缩后才被 proxy 看到的长会话（首条 user 文本以 `<COMPACTED_HISTORY>` 开头）、首回合只有图片；这些靠 DEBUG 原因码取证后再扩规则（#329）。升级前已存在的未压缩会话续聊一轮即自动补写。`scripts/backfill_session_titles.py` 默认只读 CC 转录；`--only-dirty` 模式另读 Orca 托管的 Antigravity 转录（见 [I-028](#I-028)）。客户端自带的会话标题（`Conversation ID: <uuid>, Title: <title>`）只采证不采用（#326）。gateway 对 executor 私有函数的依赖待抽模块解除（#328）；Sessions 页对非 cc 会话的渲染缺陷见 #327。
 
 **复盘（2026-12-05，#326 ~ #330 收口）**
 
@@ -883,3 +884,33 @@ Overview「订阅状态」卡片的 Claude Code 行走 unified ratelimit 响应�
 - 同日会话从 Sessions 页消失是另一个原因：Orca 在开机后过早拉起 CC，进程环境缺 `~/.zshrc` 里的 `ANTHROPIC_BASE_URL`，直连了官方 API（transcript 的 `api-request-route.provider` 为 `anthropic`，回复带 `req_` id）。已在 `~/.claude/settings.json` 的 `env` 兜底，与代理代码无关；
 - `subscription_status`、`subscription_signals`、`auth/runtime`、`concurrency` 仍用 `time.monotonic()`：都是缓存 TTL、活动信号、"多久前"展示与 10s 峰值窗口，睡眠后最多显示一段旧数据，不影响路由；
 - Windows 仍走 `time.monotonic()`，是否计入睡眠没测。
+
+---
+
+<a id="I-028"></a>
+## I-028：Sessions 页标题被 Orca 注入模板占位；推导器加 Orca 拆包，历史 39 条按转录回填
+
+**问题描述**
+
+Antigravity 会话 `23a44a12-…` 的标题是 `[Conversation context carried over from an earlier agent in this chat…]` 开头的整段模板。同页还有 7 类同源问题：Orca 派发 worker（`You are working inside Orca… === TASK ===`）、分支命名载荷里的派发模板、跨 Agent 交接（`Continue work from the prior Orca session…`）、后台记忆整理（`Tidy-up: tidy your memory…`）、PI 调用 Skill（`<skill name="pr-feature">` 整份 SKILL.md）、`<browser_instruction>` 与 `<local-command-caveat>` 噪声块。
+
+**表因根因**
+
+表因：这些模板都是首条 user 文本，Antigravity 的还包在 `<USER_REQUEST>` 壳里，推导器按真实输入成题。根因：Orca 新增的注入形态没有进入 [`routing/session_title.py`](../../src/coding/proxy/routing/session_title.py) 的识别表；通用 `^you are` 家族找不到分隔符时按真实输入放行，派发模板正好落进这个口子。
+
+**处理方式**
+
+`unwrap_orca_envelope` 在清洗前拆包，CC / PI / Antigravity 三条链路共用：续接取 `[End of prior conversation context…]` 之后的新消息，没有结束标记时取最后一个 `[user]` 段，新消息是 Agent 邮件时取最后一个 `Subject:`；`[Orca: …]` 旁注及其后的 `<<< … >>>` 数据块剥除。派发取 `=== TASK ===` 段并去掉 `# 任务：` 标题前缀；交接成题 `[续接] <原会话名>`；记忆整理成题 `[记忆整理] Orca 后台记忆整理` 并归入辅助标签。分支命名 / 会话命名的载荷也过一遍拆包。PI Skill 调用合成 `/名称 参数`，两个噪声标签进白名单。23a44a12 现在的标题是 `逆地理图核对：一致，未重生成`。
+
+历史回填：[`scripts/backfill_session_titles.py`](../../scripts/backfill_session_titles.py) 新增 `--only-dirty`，只处理「存量标题按现行规则重推不等于自身（忽略空白差异）」的行，依次用 CC 转录、Orca 的 Antigravity 转录（优先未截断的 `transcript_full.jsonl`）、PI 转录、存量标题本身重推。生产库 15,809 行中 39 条回写，26 条推不出保持原样（早期 `<ide_opened_file>` / caveat 标题、截断后已无关键段的 Orca 模板），备份为 `usage.db.backup-20261221T093534Z`。01a27fbf 的标题是用户引用旧 bug 文本的真实输入，用 `--protect-prefix` 排除。新增 `tests/test_session_title_orca.py` 等 29 条用例，全量 2554 passed。
+
+**后续防范**
+
+- 新的 harness 注入形态先拿转录原文取证，再加锚定在消息开头的规则，并配「手打同类文本不被误判」的反例；
+- Antigravity 的 `transcript.jsonl` 会截断中段（`<truncated N bytes>`），取证与回填用 `transcript_full.jsonl`，它与 wire 一致。
+
+**同类问题影响与处理注意事项**
+
+- 规则随下一个版本发布才进生产；发布前 Tidy-up 会话虽已回填为 `[记忆整理] …`，在旧进程下仍不会标成「辅助」；
+- 续接会话没有用户新消息时，标题取自 Agent 邮件主题，不是用户本人输入；
+- `[会话命名]` / `[记忆压缩]` 存量标题在 160 字截断前没有 `Session:` 行，推不出交接名，保持原样。
