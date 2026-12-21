@@ -14,6 +14,10 @@
     # 落库：先经 sqlite3 backup API 生成带时间戳的备份，再执行更新
     uv run python scripts/backfill_session_titles.py --db ~/.coding-proxy/usage.db --apply
 
+    # 只修脏标题（存量标题按现行规则重推不再等于自身）：转录覆盖 CC / Orca
+    # Antigravity / PI 三类客户端，无转录时退回从存量标题本身重推，仍推不出则不动
+    uv run python scripts/backfill_session_titles.py --db ~/.coding-proxy/usage.db --only-dirty
+
 安全边界：只 UPDATE / INSERT ``session_meta`` 一张表，不触碰 ``usage_log``；
 无转录的会话（无数据源）与命中保护前缀的会话（标题参与供应商绑定）跳过。
 """
@@ -28,13 +32,31 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from coding.proxy.antigravity_gateway.title import derive_session_title
+
 # 复用请求路径的标题推导逻辑（单一事实源）
 from coding.proxy.config.importer import load_offline_config
 from coding.proxy.config.loader import load_config
-from coding.proxy.routing.session_title import derive_title_from_user_texts
+from coding.proxy.routing.session_title import (
+    AUXILIARY_TITLE_TAGS,
+    INJECTED_PAYLOAD_TITLE_MAX_LEN,
+    derive_title_from_user_texts,
+    unwrap_orca_envelope,
+)
 
 PROJECTS_DIR = Path(
     os.path.expanduser(os.environ.get("BACKFILL_CC_PROJECTS", "~/.claude/projects"))
+)
+AGY_SESSIONS_DIR = Path(
+    os.path.expanduser(
+        os.environ.get(
+            "BACKFILL_AGY_SESSIONS",
+            "~/Library/Application Support/orca/agy-sessions",
+        )
+    )
+)
+PI_SESSIONS_DIR = Path(
+    os.path.expanduser(os.environ.get("BACKFILL_PI_SESSIONS", "~/.pi/agent/sessions"))
 )
 MAX_USER_TEXTS_PER_SESSION = 30
 
@@ -116,6 +138,84 @@ def load_user_texts(path: Path) -> list[str]:
     return texts
 
 
+def build_agy_index(sessions_dir: Path) -> dict[str, Path]:
+    """Orca 托管的 Antigravity 会话：brain/<session_id>/ 下的转录（优先未截断的 full 版）."""
+    index: dict[str, Path] = {}
+    for logs in sessions_dir.glob("*/brain/*/.system_generated/logs"):
+        for name in ("transcript_full.jsonl", "transcript.jsonl"):
+            path = logs / name
+            if path.exists():
+                index[logs.parent.parent.name] = path
+                break
+    return index
+
+
+def build_pi_index(sessions_dir: Path) -> dict[str, Path]:
+    """PI 会话：<cwd>/<时间戳>_<session_id>.jsonl."""
+    index: dict[str, Path] = {}
+    for path in sessions_dir.glob("*/*_*.jsonl"):
+        index[path.stem.split("_", 1)[1]] = path
+    return index
+
+
+def derive_from_agy_transcript(path: Path, exempt_prefixes: list[str]) -> str:
+    """Antigravity 首个用户回合 → 与透传通道同一推导器."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                entry = json.loads(line)
+                if entry.get("type") == "USER_INPUT" and entry.get("content"):
+                    return derive_session_title(
+                        [entry["content"]], exempt_prefixes
+                    ).title
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(f"  ! 读取转录失败 {path}: {exc}", file=sys.stderr)
+    return ""
+
+
+def derive_from_pi_transcript(path: Path, exempt_prefixes: list[str]) -> str:
+    texts: list[str] = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if len(texts) >= MAX_USER_TEXTS_PER_SESSION:
+                    break
+                entry = json.loads(line)
+                message = entry.get("message") or {}
+                if entry.get("type") != "message" or message.get("role") != "user":
+                    continue
+                content = message.get("content")
+                if isinstance(content, str):
+                    texts.append(content)
+                elif isinstance(content, list):
+                    texts.extend(
+                        block.get("text", "")
+                        for block in content
+                        if isinstance(block, dict) and block.get("type") == "text"
+                    )
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(f"  ! 读取转录失败 {path}: {exc}", file=sys.stderr)
+    return derive_title_from_user_texts(
+        [t for t in texts if t.strip()], exempt_prefixes=exempt_prefixes
+    )
+
+
+def rederive_stored_title(old: str, exempt_prefixes: list[str]) -> str:
+    """从存量标题本身按现行规则重推；辅助标签标题只重推标签后的载荷."""
+    for tag in AUXILIARY_TITLE_TAGS:
+        if old.startswith(f"{tag} "):
+            payload = old[len(tag) + 1 :]
+            unwrapped = unwrap_orca_envelope(payload)
+            if unwrapped is None:
+                return old
+            return (
+                f"{tag} {unwrapped}"[:INJECTED_PAYLOAD_TITLE_MAX_LEN]
+                if unwrapped
+                else ""
+            )
+    return derive_title_from_user_texts([old], exempt_prefixes=exempt_prefixes)
+
+
 def parse_session_id(session_key: str) -> str:
     """从 session_key 解析 CC session_id。
 
@@ -165,6 +265,12 @@ def main() -> int:
         help="额外保护前缀（现有标题以此开头则跳过；配置的绑定前缀已默认并入）",
     )
     parser.add_argument("--sample", type=int, default=15, help="抽样 diff 展示条数")
+    parser.add_argument(
+        "--only-dirty",
+        action="store_true",
+        help="只修存量标题按现行规则重推不再等于自身的会话；数据源依次为 CC / "
+        "Antigravity / PI 转录与存量标题本身，都推不出则不动",
+    )
     args = parser.parse_args()
 
     db_path = Path(args.db).expanduser()
@@ -195,6 +301,12 @@ def main() -> int:
 
     index = build_transcript_index(Path(args.projects).expanduser())
     print(f"转录索引: {len(index)} 个 session_id（{args.projects}）")
+    agy_index: dict[str, Path] = {}
+    pi_index: dict[str, Path] = {}
+    if args.only_dirty:
+        agy_index = build_agy_index(AGY_SESSIONS_DIR)
+        pi_index = build_pi_index(PI_SESSIONS_DIR)
+        print(f"Antigravity 转录 {len(agy_index)} 个，PI 转录 {len(pi_index)} 个")
 
     con = sqlite3.connect(
         f"file:{db_path}?mode=ro" if not args.apply else str(db_path),
@@ -215,6 +327,7 @@ def main() -> int:
         "no_transcript": 0,
         "protected": 0,
         "no_candidate": 0,
+        "clean": 0,
     }
     changes: list[tuple[str, str, str]] = []
     for row in rows:
@@ -223,13 +336,35 @@ def main() -> int:
             stats["protected"] += 1
             continue
         sid = parse_session_id(key)
-        path = index.get(sid)
-        if path is None:
-            stats["no_transcript"] += 1
-            continue
-        derived = derive_title_from_user_texts(
-            load_user_texts(path), exempt_prefixes=exempt_prefixes
-        )
+        if args.only_dirty:
+            if not old:
+                stats["clean"] += 1
+                continue
+            rederived = rederive_stored_title(old, exempt_prefixes)
+            if rederived == " ".join(old.split()):
+                stats["clean"] += 1
+                continue
+            derived = ""
+            if sid in index:
+                derived = derive_title_from_user_texts(
+                    load_user_texts(index[sid]), exempt_prefixes=exempt_prefixes
+                )
+            elif sid in agy_index:
+                derived = derive_from_agy_transcript(agy_index[sid], exempt_prefixes)
+            elif sid in pi_index:
+                derived = derive_from_pi_transcript(pi_index[sid], exempt_prefixes)
+            derived = derived or rederived
+            if " ".join(derived.split()) == " ".join(old.split()):
+                stats["clean"] += 1
+                continue
+        else:
+            path = index.get(sid)
+            if path is None:
+                stats["no_transcript"] += 1
+                continue
+            derived = derive_title_from_user_texts(
+                load_user_texts(path), exempt_prefixes=exempt_prefixes
+            )
         if not derived:
             stats["no_candidate"] += 1
             continue
