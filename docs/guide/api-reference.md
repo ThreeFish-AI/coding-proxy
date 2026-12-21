@@ -268,9 +268,28 @@ curl http://127.0.0.1:3392/api/status
         "failure_count": 0
       }
     }
+  ],
+  "passthrough": [
+    {
+      "name": "antigravity-gateway",
+      "diagnostics": {
+        "concurrency": {
+          "gemini-4-hydrogen": {
+            "mode": "monitor",
+            "in_use": 1,
+            "pending": 0,
+            "peak_pending_recent": 0,
+            "limit": null,
+            "available": null
+          }
+        }
+      }
+    }
   ]
 }
 ```
+
+`passthrough` 列出不在路由链里的透传通道的在途生成请求（目前只有 Antigravity gateway，未启用或还没有生成请求时为空数组），形状与 tier 的 `diagnostics.concurrency` 相同，固定是 monitor 模式：只计数，不能经 `PUT /api/concurrency` 改上限。
 
 ## 6. POST /api/reset
 
