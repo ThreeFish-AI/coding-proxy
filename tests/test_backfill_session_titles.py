@@ -164,3 +164,66 @@ class TestParseSessionId:
     def test_bare_uuid_form_returns_original(self):
         key = "ec4253e6-257a-4a4f-98db-0ffe1e6481ef"
         assert backfill.parse_session_id(key) == key
+
+
+class TestRederiveStoredTitle:
+    """--only-dirty 的存量标题重推：干净标题不变，脏标题按现行规则重推."""
+
+    @pytest.mark.parametrize(
+        "old",
+        ["修一下登录", "/commit", "[分支命名] 重制 README 架构图", "[Tool output] ok"],
+    )
+    def test_clean_titles_are_stable(self, old):
+        assert backfill.rederive_stored_title(old, []) == old
+
+    def test_auxiliary_payload_is_unwrapped(self):
+        old = (
+            "[分支命名] You are working inside Orca, a multi-agent IDE. "
+            "Your task ID is: task_1 === TASK === # 任务：核对流程图"
+        )
+        assert backfill.rederive_stored_title(old, []) == "[分支命名] 核对流程图"
+
+    def test_truncated_template_yields_empty(self):
+        old = (
+            "You are working inside Orca, a multi-agent IDE. You are a dispatched "
+            "worker. Your coordinator's Orca session ID is: x"
+        )
+        assert backfill.rederive_stored_title(old, []) == ""
+
+
+def test_pi_transcript_loader(tmp_path):
+    path = tmp_path / "2026-12-20T00-00-00-000Z_01a2.jsonl"
+    entries = [
+        {"type": "session", "id": "01a2"},
+        {
+            "type": "message",
+            "message": {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Tidy-up: tidy your memory using your chats.",
+                    }
+                ],
+            },
+        },
+    ]
+    path.write_text("\n".join(json.dumps(e) for e in entries), encoding="utf-8")
+    assert backfill.build_pi_index(tmp_path.parent) == {"01a2": path}
+    assert (
+        backfill.derive_from_pi_transcript(path, []) == "[记忆整理] Orca 后台记忆整理"
+    )
+
+
+def test_agy_transcript_prefers_full_log(tmp_path):
+    logs = tmp_path / "h" / "brain" / "sid-1" / ".system_generated" / "logs"
+    logs.mkdir(parents=True)
+    entry = {
+        "type": "USER_INPUT",
+        "content": "<USER_REQUEST>\n真实请求\n</USER_REQUEST>",
+    }
+    (logs / "transcript.jsonl").write_text("{}", encoding="utf-8")
+    (logs / "transcript_full.jsonl").write_text(json.dumps(entry), encoding="utf-8")
+    index = backfill.build_agy_index(tmp_path)
+    assert index == {"sid-1": logs / "transcript_full.jsonl"}
+    assert backfill.derive_from_agy_transcript(index["sid-1"], []) == "真实请求"
