@@ -13,8 +13,9 @@ from coding.proxy.routing.session_title import (
 
 
 def test_tags_derived_from_prompt_families():
-    assert AUXILIARY_TITLE_TAGS == tuple(
-        tag for _, tag, _, _, _ in _INJECTED_PROMPT_FAMILIES
+    assert AUXILIARY_TITLE_TAGS == (
+        *(tag for _, tag, _, _, _ in _INJECTED_PROMPT_FAMILIES),
+        "[记忆整理]",
     )
 
 

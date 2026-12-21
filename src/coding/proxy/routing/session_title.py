@@ -33,7 +33,8 @@ _NOISE_TAG_PATTERN = re.compile(
     r"local-command-stdout|local-command-stderr|"
     r"bash-input|bash-stdout|bash-stderr|"
     r"ide_selection|ide_opened_file|stdin|system_instruction|session|"
-    r"artifactMetadata|thinking|tools-used-before-summary)\b[^>]*>"
+    r"artifactMetadata|thinking|tools-used-before-summary|"
+    r"browser_instruction|local-command-caveat)\b[^>]*>"
     r".*?</(?P=tag)>",
     flags=re.DOTALL | re.IGNORECASE,
 )
@@ -50,6 +51,13 @@ _CMD_ARGS_PATTERN = re.compile(r"<command-args>(.*?)</command-args>", flags=re.D
 # 残留 command-* 包裹标签清除(command-message/command-stdout 等次要标签)。
 _CMD_WRAPPER_PATTERN = re.compile(
     r"<command-[\w-]+>.*?</command-[\w-]+>", flags=re.DOTALL
+)
+
+# PI 的 Skill 调用：消息以整份 SKILL.md 的 <skill name="..."> 块开头，块后可跟参数；
+# 与 slash command 同口径合成 "/名称 参数"。
+_SKILL_INVOCATION_PATTERN = re.compile(
+    r"^\s*<skill\s+name=\"(?P<name>[^\"]+)\"[^>]*>.*?</skill>(?P<args>.*)$",
+    flags=re.DOTALL,
 )
 
 # <pasted_content> 仅剥外壳标签保留内容 — 粘贴体本身是真实用户输入。
@@ -86,6 +94,10 @@ def sanitize_user_text(raw: str) -> str:
         composed = f"{name} {args}".strip() if args else name
         if composed:
             return composed
+    skill = _SKILL_INVOCATION_PATTERN.match(raw)
+    if skill:
+        args = _WHITESPACE_PATTERN.sub(" ", skill.group("args")).strip()
+        return f"/{skill.group('name').strip()} {args}".strip()
 
     # 阶段二: 通用噪声剥离
     cleaned = _NOISE_TAG_PATTERN.sub("", raw)
@@ -171,8 +183,11 @@ _INJECTED_PROMPT_FAMILIES: tuple[
         True,
     ),
 )
-AUXILIARY_TITLE_TAGS: tuple[str, ...] = tuple(
-    tag for _, tag, _, _, _ in _INJECTED_PROMPT_FAMILIES
+# Orca 后台记忆整理：固定话术无载荷，整条换成固定标题并归入辅助调用。
+_ORCA_TIDY_UP_TAG = "[记忆整理]"
+AUXILIARY_TITLE_TAGS: tuple[str, ...] = (
+    *(tag for _, tag, _, _, _ in _INJECTED_PROMPT_FAMILIES),
+    _ORCA_TIDY_UP_TAG,
 )
 
 
@@ -275,6 +290,10 @@ def _extract_injected_prompt_title(cleaned: str) -> str | None:
             payload = _SAFE_ENTITY_PATTERN.sub(
                 lambda m: _SAFE_ENTITIES_MAP[m.group(0).lower()], payload
             )
+        unwrapped = unwrap_orca_envelope(payload)
+        if unwrapped is not None:
+            # 外层家族标签已标明辅助调用，去掉交接标签避免双标签
+            payload = unwrapped.removeprefix(f"{_ORCA_HANDOFF_TAG} ")
         payload = _WHITESPACE_PATTERN.sub(" ", payload).strip()
         if not payload:
             return ""
@@ -327,6 +346,104 @@ def extract_session_probe_payload(cleaned: str) -> str | None:
     return stripped.strip()
 
 
+# ── Orca 注入模板拆包 ─────────────────────────────────────────
+#
+# Orca（多 Agent IDE）以首条 user 消息承载自身模板，原文直接成题会把模板头
+# 当标题。形态取自 Orca agy-sessions / PI 转录实录（I-028），均为整条消息开头
+# 锚定；换行可能已被折叠（历史标题回填按存量标题重推），规则不依赖行首。
+_ORCA_CARRY_OPEN = re.compile(
+    r"^\[Conversation context carried over from an earlier agent in this chat\.[^\]]*\]"
+)
+_ORCA_CARRY_END = re.compile(r"\[End of prior conversation context\.[^\]]*\]")
+# Orca 旁注与 Agent 邮件附注：方括号整块剥除，旁注紧跟的 <<< … >>> 数据块一并剥除
+_ORCA_NOTE = re.compile(
+    r"\[(?:Orca:|Agent mail\.|Payload:|To give this worker more work:)[^\]]*\]"
+    r"(?:\s*<<<.*?>>>)?",
+    re.DOTALL,
+)
+_ORCA_TRANSCRIPT_ROLE = re.compile(r"\[(?:user|assistant|system|tool[^\]]*)\]")
+_ORCA_MAIL_HEADER = re.compile(r"─{3,} From:")
+_ORCA_MAIL_SUBJECT = re.compile(r"Subject:[ \t]*([^\n]+)")
+_ORCA_MAIL_RULE = re.compile(r"─{3,}(?:[^\n─]*─{3,})?")
+_ORCA_TRUNCATED = re.compile(r"<truncated \d+ bytes>")
+_ORCA_DISPATCH_OPEN = re.compile(
+    r"^You are working inside Orca, a multi-agent IDE\.", re.IGNORECASE
+)
+_ORCA_TASK_SECTION = re.compile(r"=== ?TASK ?===")
+_ORCA_SECTION = re.compile(r"=== ?[A-Z][A-Z ]*[A-Z] ?===")
+_ORCA_TASK_HEADING = re.compile(
+    r"^(?:#+\s*)?(?:(?:任务|Task)\s*[:：]\s*)?", re.IGNORECASE
+)
+_ORCA_HANDOFF_OPEN = re.compile(
+    r"^Continue work from the prior Orca session using the context below\."
+)
+_ORCA_HANDOFF_SESSION = re.compile(
+    r"\bSession:[ \t]*(.+?)\s*(?:\n|Original working directory:|$)"
+)
+_ORCA_HANDOFF_TAG = "[续接]"
+_ORCA_TIDY_UP_OPEN = re.compile(r"^Tidy-up: tidy your memory\b")
+
+
+def _strip_orca_notes(text: str) -> str:
+    text = _ORCA_NOTE.sub(" ", text)
+    text = _ORCA_TRUNCATED.sub(" ", text)
+    return _ORCA_MAIL_RULE.sub(" ", text).strip()
+
+
+def _carry_over_payload(body: str) -> str:
+    """上下文续接：结束标记后的新消息，无标记时取最后一个 [user] 段；Agent 邮件取主题."""
+    end = _ORCA_CARRY_END.search(body)
+    if end:
+        segment = body[end.end() :]
+    else:
+        users = [
+            m for m in _ORCA_TRANSCRIPT_ROLE.finditer(body) if m.group(0) == "[user]"
+        ]
+        if not users:
+            return ""
+        segment = body[users[-1].end() :]
+        nxt = _ORCA_TRANSCRIPT_ROLE.search(segment)
+        if nxt:
+            segment = segment[: nxt.start()]
+    if _ORCA_MAIL_HEADER.search(segment):
+        subjects = _ORCA_MAIL_SUBJECT.findall(segment)
+        if subjects:
+            return subjects[-1].strip()
+    return _strip_orca_notes(segment)
+
+
+def unwrap_orca_envelope(raw: str) -> str | None:
+    """Orca 注入模板 → 可成题文本.
+
+    Returns:
+        ``None`` — 非 Orca 模板（调用方按原文处理）；
+        ``""`` — 命中模板但无可用载荷（调用方跳过该条）；
+        ``str`` — 拆包后的文本（续接新消息、派发任务正文）或成品标题
+        （``[续接] 原会话名``、``[记忆整理] …``），交回调用方继续清洗。
+    """
+    text = _NOISE_TAG_PATTERN.sub("", raw).strip()
+    if _ORCA_CARRY_OPEN.match(text):
+        payload = _carry_over_payload(text[_ORCA_CARRY_OPEN.match(text).end() :])
+        nested = unwrap_orca_envelope(payload) if payload else None
+        return payload if nested is None else nested
+    if _ORCA_DISPATCH_OPEN.match(text):
+        task = _ORCA_TASK_SECTION.search(text)
+        if not task:
+            return ""
+        body = text[task.end() :]
+        nxt = _ORCA_SECTION.search(body)
+        if nxt:
+            body = body[: nxt.start()]
+        return _ORCA_TASK_HEADING.sub("", body.strip(), count=1).strip()
+    if _ORCA_HANDOFF_OPEN.match(text):
+        session = _ORCA_HANDOFF_SESSION.search(text)
+        name = session.group(1).strip() if session else ""
+        return f"{_ORCA_HANDOFF_TAG} {name}" if name else ""
+    if _ORCA_TIDY_UP_OPEN.match(text):
+        return f"{_ORCA_TIDY_UP_TAG} Orca 后台记忆整理"
+    return None
+
+
 def derive_title_from_user_texts(
     texts, exempt_prefixes: list[str] | None = None
 ) -> str:
@@ -349,6 +466,11 @@ def derive_title_from_user_texts(
         return False
 
     for raw in texts:
+        unwrapped = unwrap_orca_envelope(raw)
+        if unwrapped is not None:
+            if not unwrapped:
+                continue
+            raw = unwrapped
         cleaned = sanitize_user_text(raw)
         if not cleaned:
             continue
@@ -400,6 +522,7 @@ __all__ = [
     "INJECTED_PAYLOAD_TITLE_MAX_LEN",
     "sanitize_user_text",
     "extract_session_probe_payload",
+    "unwrap_orca_envelope",
     "derive_title_from_user_texts",
     "extract_title_from_user_text",
 ]
