@@ -2,6 +2,15 @@
 
 本文件基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 规范维护，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.6.26](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.26) - 2026-12-21
+
+> 本版主轴：Sessions 页标题不再被 Orca 注入模板占位，续接、派发、交接等会话直接显示用户输入或任务摘要。
+
+- fix(session-title): **拆包 Orca 注入模板**（#367）：Orca 把上下文续接、派发 worker、跨 Agent 交接、后台记忆整理等模板作为首条 user 文本发出，此前整段模板被当成用户输入成题（如 `[Conversation context carried over…]`、`You are working inside Orca…`）。现续接取结束标记后的新消息（Agent 邮件取 `Subject:`），派发取 `=== TASK ===` 任务正文，交接成题 `[续接] <原会话名>`，记忆整理成题 `[记忆整理] …` 并归入辅助会话；分支命名 / 会话命名载荷里的同类模板一并拆包。CC、PI、Antigravity 三条链路共用；
+- fix(session-title): PI 调用 Skill 时标题合成 `/名称 参数`，不再是整份 SKILL.md；`<browser_instruction>`、`<local-command-caveat>` 噪声块整块剥离；
+- feat(scripts): `backfill_session_titles.py` 新增 `--only-dirty`：只修按现行规则重推不等于自身的存量标题，数据源覆盖 CC / Antigravity / PI 本地转录，推不出则保持原样；
+- docs: [routing.md](docs/arch/routing.md) 同步模块职责，issue.md 登记 I-028；
+
 ## [v0.6.25](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.25) - 2026-12-17
 
 > 本版主轴：熔断、限速、配额与 token 过期改为计入系统睡眠时间，合盖唤醒后不再因熔断未到期持续报 400「无可用供应商层级」。
