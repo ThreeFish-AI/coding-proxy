@@ -232,6 +232,16 @@ def register_status_route(app: Any, router: Any) -> None:
             if diagnostics:
                 info["diagnostics"] = diagnostics
             result["tiers"].append(info)
+        # 透传通道不在路由链里，单列：tiers 还被排序 / 重置等按 tier 名消费
+        passthrough: list[dict[str, Any]] = []
+        gateway = getattr(app.state, "antigravity_handler", None)
+        if gateway is not None:
+            from ..antigravity_gateway.handler import VENDOR_LABEL
+
+            diagnostics = gateway.get_diagnostics()
+            if diagnostics:
+                passthrough.append({"name": VENDOR_LABEL, "diagnostics": diagnostics})
+        result["passthrough"] = passthrough
         result["bindable_models"] = router.get_bindable_models()
         return result
 
