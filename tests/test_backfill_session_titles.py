@@ -192,7 +192,9 @@ class TestRederiveStoredTitle:
 
 
 def test_pi_transcript_loader(tmp_path):
-    path = tmp_path / "2026-12-20T00-00-00-000Z_01a2.jsonl"
+    cwd_dir = tmp_path / "sessions" / "--Users-x--"
+    cwd_dir.mkdir(parents=True)
+    path = cwd_dir / "2026-12-20T00-00-00-000Z_01a2.jsonl"
     entries = [
         {"type": "session", "id": "01a2"},
         {
@@ -209,7 +211,7 @@ def test_pi_transcript_loader(tmp_path):
         },
     ]
     path.write_text("\n".join(json.dumps(e) for e in entries), encoding="utf-8")
-    assert backfill.build_pi_index(tmp_path.parent) == {"01a2": path}
+    assert backfill.build_pi_index(tmp_path / "sessions") == {"01a2": path}
     assert (
         backfill.derive_from_pi_transcript(path, []) == "[记忆整理] Orca 后台记忆整理"
     )
