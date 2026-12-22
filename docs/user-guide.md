@@ -274,15 +274,15 @@ antigravity_gateway:
 **接入（Antigravity 侧，按需选择）**：
 
 ```bash
-# 方式 A：CLOUD_CODE_URL hook（控制面透传；2026-11-16 桌面 2.32.1 真机实测仅接管控制面，
-#         模型调用流走硬编码 generativelanguage 直连、不经 proxy，控制面落账 unknown/0 token 属预期）
+# 方式 A：CLOUD_CODE_URL hook（桌面版 2.41.1 的模型调用与控制面都经 proxy，控制面落账 unknown/0 token 属预期；
+#         2.32.1 等旧版只接管控制面，模型流直连 generativelanguage、不经 proxy）
 export CLOUD_CODE_URL="http://127.0.0.1:3392/api/antigravity"
 
-# 方式 B：agy CLI + Gemini API key（走 native_api 的 gemini 面，模型级用量统计的推荐通道）
+# 方式 B：agy CLI + Gemini API key（走 native_api 的 gemini 面；旧版桌面端拿不到模型级统计时的替代通道）
 export GEMINI_API_KEY="..." GOOGLE_GEMINI_BASE_URL="http://127.0.0.1:3392/api/gemini"
 ```
 
-注意事项：`CLOUD_CODE_URL` 为 Antigravity 未文档化 hook（由社区二进制逆向发现），Google 随时可能移除，且桌面端模型流不经该 hook（详见 [配置字段参考 — antigravity_gateway 覆盖范围](./arch/config-reference.md#12-antigravity_gateway--antigravity-客户端透传配置)），需要模型与 token 级统计请用方式 B；上游域名随版本漂移（`cloudcode-pa` ↔ `daily-cloudcode-pa`），若 IDE 报 404/400 可设 `ANTIGRAVITY_GATEWAY_BASE_URL` 切换；Antigravity 订阅按 Premium Requests 配额计费而非 token 单价，dashboard 成本列默认为空属预期。完整字段定义参见 [配置字段参考 — antigravity_gateway](./arch/config-reference.md#12-antigravity_gateway--antigravity-客户端透传配置)；三条接入通道的完整对比参见 [Antigravity 客户端接入可行性调研](./research/antigravity-client-feasibility.md)。
+注意事项：`CLOUD_CODE_URL` 为 Antigravity 未文档化 hook（由社区二进制逆向发现），Google 随时可能移除，旧版桌面端（如 2.32.1）的模型流不经该 hook（详见 [配置字段参考 — antigravity_gateway 覆盖范围](./arch/config-reference.md#12-antigravity_gateway--antigravity-客户端透传配置)），用旧版时模型与 token 级统计请用方式 B；上游域名随版本漂移（`cloudcode-pa` ↔ `daily-cloudcode-pa`），若 IDE 报 404/400 可设 `ANTIGRAVITY_GATEWAY_BASE_URL` 切换；Antigravity 订阅按 Premium Requests 配额计费而非 token 单价，dashboard 成本列默认为空属预期。完整字段定义参见 [配置字段参考 — antigravity_gateway](./arch/config-reference.md#12-antigravity_gateway--antigravity-客户端透传配置)；三条接入通道的完整对比参见 [Antigravity 客户端接入可行性调研](./research/antigravity-client-feasibility.md)。
 
 ---
 
