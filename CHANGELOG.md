@@ -2,6 +2,13 @@
 
 本文件基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 规范维护，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.6.27](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.27) - 2026-12-22
+
+> 本版主轴：Overview「Model Calling 实时状态」显示 Antigravity 经 gateway 透传的在途模型调用。
+
+- feat(dashboard): **Model Calling 显示 Antigravity 在途调用**（#369）：此前卡片只读路由 vendor 的并发槽位，Antigravity 走 `/api/antigravity/*` 字节透传、不经路由，在途调用一直看不到。现 gateway 对 `generateContent` / `streamGenerateContent` 按信封 `model` 只计数、不限流（从连上游算到 SSE 流结束，控制面请求不计），`/api/status` 新增 `passthrough` 字段输出，卡片把这些行接在路由 vendor 之后，显示为 `Antigravity`、「仅监控」样式、没有修改入口；
+- docs: 按 Antigravity 2.41.1 纠正 [config-reference.md](docs/arch/config-reference.md) §12、[api-reference.md](docs/guide/api-reference.md) §14、[subscription-status.md](docs/arch/subscription-status.md)、[user-guide.md](docs/user-guide.md) §4.8 的覆盖范围：当前桌面版的模型调用经 `CLOUD_CODE_URL` 进入代理，2.32.1 等旧版只接管控制面；[dashboard.md](docs/guide/dashboard.md)、[api-reference.md](docs/guide/api-reference.md) §5 同步透传行与 `passthrough` 字段，issue.md 补充 I-011；
+
 ## [v0.6.26](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.26) - 2026-12-21
 
 > 本版主轴：Sessions 页标题不再被 Orca 注入模板占位，续接、派发、交接等会话直接显示用户输入或任务摘要。
