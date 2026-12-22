@@ -30,7 +30,7 @@ GLM 与 Antigravity 的上游端点都未文档化，7×24 周期性空打既有
 | 供应商有流量 | Dashboard 读取时距上次探测 ≥ 15 分钟（`_ACTIVE_INTERVAL`）才重探；窗口本身是 5h / 周，这个粒度足够 |
 | 人工触发 | 顶部「⟳ 刷新」或卡片「↻ 刷新用量」带 `?force=glm,antigravity`，无视以上两者立即重探 |
 
-活动信号：`routing/subscription_signals.py` 的 `mark_vendor_active(vendor)`，由 `BaseVendor` 两条发送路径与 `AntigravityVendor` 的 `send_message*` 在上游 2xx 抵达时打点；IDE 透传通道只在 `generateContent` 抵达时打点（桌面端模型流实际不经本代理，见 [api-reference §14](../guide/api-reference.md#14-antigravity-客户端透传端点)，该打点很少触发）。10 分钟自动刷新与切页签的 `refresh()` 不带 force，由服务端按活跃度裁决。失败不走固定 TTL，按 `_ERROR_BACKOFF`（2 → 5 → 15 → 60 分钟封顶）退避，成功后清零，凭证失效时不会仍按周期空打。
+活动信号：`routing/subscription_signals.py` 的 `mark_vendor_active(vendor)`，由 `BaseVendor` 两条发送路径与 `AntigravityVendor` 的 `send_message*` 在上游 2xx 抵达时打点；IDE 透传通道在 `generateContent` / `streamGenerateContent` 抵达时打点（当前桌面版的模型调用经本代理，见 [api-reference §14](../guide/api-reference.md#14-antigravity-客户端透传端点)）。10 分钟自动刷新与切页签的 `refresh()` 不带 force，由服务端按活跃度裁决。失败不走固定 TTL，按 `_ERROR_BACKOFF`（2 → 5 → 15 → 60 分钟封顶）退避，成功后清零，凭证失效时不会仍按周期空打。
 
 ## 卡片行模型
 

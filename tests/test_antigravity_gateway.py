@@ -13,7 +13,9 @@
   （vendor / client_category / session_key / model）、上游异常 → 502、
   ``enabled=False`` → 404；
 - 会话标题写入：响应后记账路径四个分支都写标题、写失败不影响透传、
-  落库后经 ``/api/dashboard/sessions`` 可见、豁免前缀随 app 注入。
+  落库后经 ``/api/dashboard/sessions`` 可见、豁免前缀随 app 注入；
+- 在途计数：生成请求按 model 计入 monitor 槽位并覆盖整个 SSE 流，
+  各收尾路径归零，经 ``/api/status`` 的 ``passthrough`` 输出。
 """
 
 from __future__ import annotations
@@ -1456,3 +1458,204 @@ def test_gateway_generate_marks_vendor_activity() -> None:
             assert get_vendor_idle_seconds("antigravity") is None
     finally:
         reset_vendor_activity()
+
+
+# ── 在途计数（Model Calling 实时状态） ─────────────────────────
+
+
+def _in_use(handler: AntigravityGatewayHandler, model: str) -> int:
+    return handler.get_diagnostics()["concurrency"][model]["in_use"]
+
+
+def _sse_frames(count: int) -> list[bytes]:
+    return [b'data: {"response": {"candidates": []}}\n\n'] * count
+
+
+def test_nonstream_generate_is_counted_while_upstream_pending() -> None:
+    seen: list[dict[str, Any]] = []
+    holder: dict[str, AntigravityGatewayHandler] = {}
+
+    def route(request: httpx.Request) -> httpx.Response:
+        seen.append(holder["h"].get_diagnostics())
+        return _ok_route(request)
+
+    for client, captured, recorder in _make_app(route):
+        handler = holder["h"] = client.app.state.antigravity_handler
+        assert handler.get_diagnostics() == {}
+        r = client.post(
+            "/api/antigravity/v1internal:generateContent", content=_envelope_body()
+        )
+        assert r.status_code == 200
+        assert seen == [
+            {
+                "concurrency": {
+                    "gemini-3.8-flash": {
+                        "mode": "monitor",
+                        "in_use": 1,
+                        "pending": 0,
+                        "peak_pending_recent": 0,
+                        "limit": None,
+                        "available": None,
+                    }
+                }
+            }
+        ]
+        # 完成后归零，行保留（与 vendor 的 monitor 槽位同口径）
+        assert _in_use(handler, "gemini-3.8-flash") == 0
+
+
+def test_stream_generate_counted_for_whole_stream_without_double_count() -> None:
+    during: list[int] = []
+    holder: dict[str, AntigravityGatewayHandler] = {}
+
+    async def body():
+        yield _sse_frames(1)[0]
+        # 流已交给 StreamingResponse：dispatch 的槽位已释放，只剩生成器那一个
+        during.append(_in_use(holder["h"], "gemini-3.8-flash"))
+        yield b"data: [DONE]\n\n"
+
+    def route(request: httpx.Request) -> httpx.Response:
+        during.append(_in_use(holder["h"], "gemini-3.8-flash"))
+        return httpx.Response(
+            200, content=body(), headers={"content-type": "text/event-stream"}
+        )
+
+    for client, captured, recorder in _make_app(route):
+        holder["h"] = client.app.state.antigravity_handler
+        with client.stream(
+            "POST",
+            "/api/antigravity/v1internal:streamGenerateContent?alt=sse",
+            content=_envelope_body(),
+        ) as resp:
+            resp.read()
+        assert during == [1, 1]
+        assert _in_use(holder["h"], "gemini-3.8-flash") == 0
+        assert len(recorder.calls) == 1
+
+
+def test_stream_disconnect_releases_in_flight() -> None:
+    def route(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            content=b"".join(_sse_frames(50)),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    for client, captured, recorder in _make_app(route):
+        with client.stream(
+            "POST",
+            "/api/antigravity/v1internal:streamGenerateContent?alt=sse",
+            content=_envelope_body(),
+        ) as resp:
+            next(resp.iter_raw())
+        assert _in_use(client.app.state.antigravity_handler, "gemini-3.8-flash") == 0
+
+
+@pytest.mark.asyncio
+async def test_stream_never_iterated_does_not_leak() -> None:
+    """流开始前客户端就断开：生成器一次都没跑，在途数也不能多 1."""
+    from starlette.requests import Request
+
+    def route(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            content=b"".join(_sse_frames(2)),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    handler = AntigravityGatewayHandler(
+        AntigravityGatewayConfig(enabled=True),
+        usage_recorder=_StubRecorder(),  # type: ignore[arg-type]
+        transport=httpx.MockTransport(route),
+    )
+    body = _envelope_body()
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "scheme": "http",
+            "server": ("127.0.0.1", 3392),
+            "path": "/api/antigravity/v1internal:streamGenerateContent",
+            "query_string": b"alt=sse",
+            "headers": [(b"host", b"127.0.0.1:3392")],
+        },
+        receive,
+    )
+    resp = await handler.dispatch("v1internal:streamGenerateContent", request)
+    assert resp.media_type == "text/event-stream"
+    assert _in_use(handler, "gemini-3.8-flash") == 0
+    await resp.body_iterator.aclose()  # type: ignore[attr-defined]
+    assert _in_use(handler, "gemini-3.8-flash") == 0
+    await handler.aclose()
+
+
+@pytest.mark.parametrize("failure", ["connect", "aread", "status"])
+def test_failed_generate_releases_in_flight(failure: str) -> None:
+    class _BrokenStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            raise httpx.ReadError("reset")
+            yield b""  # pragma: no cover
+
+    def route(request: httpx.Request) -> httpx.Response:
+        if failure == "connect":
+            raise httpx.ConnectError("refused")
+        if failure == "aread":
+            return httpx.Response(200, stream=_BrokenStream())
+        return httpx.Response(429, json={"error": {"code": 429}})
+
+    for client, captured, recorder in _make_app(route):
+        r = client.post(
+            "/api/antigravity/v1internal:generateContent", content=_envelope_body()
+        )
+        assert r.status_code == (429 if failure == "status" else 502)
+        assert _in_use(client.app.state.antigravity_handler, "gemini-3.8-flash") == 0
+
+
+def test_control_plane_and_unknown_model_counting() -> None:
+    for client, captured, recorder in _make_app(_ok_route):
+        handler = client.app.state.antigravity_handler
+        client.post("/api/antigravity/v1internal:loadCodeAssist", content=b"{}")
+        client.post("/api/antigravity/v1internal:fetchAvailableModels", content=b"{}")
+        assert handler.get_diagnostics() == {}, "控制面不计入在途"
+        # 生成请求取不到信封 model：归到 unknown，不丢计数
+        client.post("/api/antigravity/v1internal:generateContent", content=b"{}")
+        assert list(handler.get_diagnostics()["concurrency"]) == ["unknown"]
+
+
+def test_status_lists_gateway_as_passthrough_not_tier() -> None:
+    app = create_app(_gateway_config())
+    app.state.antigravity_handler._transport = httpx.MockTransport(_ok_route)
+    with TestClient(app, base_url="http://127.0.0.1:3392") as client:
+        assert client.get("/api/status").json()["passthrough"] == []
+        client.post(
+            "/api/antigravity/v1internal:generateContent", content=_envelope_body()
+        )
+        status = client.get("/api/status").json()
+    assert status["passthrough"] == [
+        {
+            "name": VENDOR_LABEL,
+            "diagnostics": {
+                "concurrency": {
+                    "gemini-3.8-flash": {
+                        "mode": "monitor",
+                        "in_use": 0,
+                        "pending": 0,
+                        "peak_pending_recent": 0,
+                        "limit": None,
+                        "available": None,
+                    }
+                }
+            },
+        }
+    ]
+    assert VENDOR_LABEL not in [t["name"] for t in status["tiers"]]
+
+
+def test_status_passthrough_empty_without_gateway() -> None:
+    app = create_app(ProxyConfig(vendors=[{"vendor": "anthropic", "enabled": True}]))
+    with TestClient(app, base_url="http://127.0.0.1:3392") as client:
+        assert client.get("/api/status").json()["passthrough"] == []

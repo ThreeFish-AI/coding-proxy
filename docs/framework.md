@@ -406,7 +406,7 @@ flowchart TD
 | `/v1/messages/count_tokens` | POST     | core    | Token 计数透传（旁路直通 Anthropic）         |
 | `/health`                   | GET      | health  | 健康检查                                     |
 | `HEAD /` / `GET /`          | HEAD/GET | health  | 根路径连通性探测                             |
-| `/api/status`               | GET      | status  | 各 tier 的 CB/QG/WQG/RL/诊断状态             |
+| `/api/status`               | GET      | status  | 各 tier 的 CB/QG/WQG/RL/诊断，透传在途       |
 | `/api/reset`                | POST     | admin   | 重置所有 tier 的熔断器和配额守卫             |
 | `/api/copilot/diagnostics`  | GET      | copilot | Copilot 认证与交换链路脱敏诊断               |
 | `/api/copilot/models`       | GET      | copilot | Copilot 可见模型列表探测                     |

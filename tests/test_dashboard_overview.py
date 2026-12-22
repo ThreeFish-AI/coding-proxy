@@ -636,6 +636,48 @@ def test_model_calling_rows_are_keyed_and_aligned(client: TestClient, tmp_path):
 
 
 @pytest.mark.skipif(_NODE is None, reason="node 不可用")
+def test_model_calling_lists_passthrough_after_tiers(client: TestClient, tmp_path):
+    """透传通道（/api/status 的 passthrough）接在路由 tier 后面，按 monitor 行渲染、没有编辑入口."""
+    script = _inline_script(client.get("/dashboard").text)
+    _run_node(
+        tmp_path,
+        "mc_passthrough_harness.js",
+        _mc_harness(
+            script,
+            textwrap.dedent(
+                r"""
+                const gateway = _status(['antigravity-gateway', {
+                  'gemini-4-hydrogen': ['monitor', null, 2, 0, 0],
+                  'claude-opus-5-5-high': ['monitor', null, 0, 0, 0],
+                }]).tiers;
+                const withGateway = Object.assign(_status(['zhipu', { 'glm-4.6': ['limited', 10, 4, 0, 0] }]), { passthrough: gateway });
+                updateModelCalling(withGateway);
+                assert.deepStrictEqual(rows().map((r) => r.dataset.key), [
+                  'zhipu/glm-4.6', 'antigravity-gateway/gemini-4-hydrogen', 'antigravity-gateway/claude-opus-5-5-high',
+                ]);
+                const hydrogen = rows()[1];
+                assert.strictEqual(hydrogen.querySelector('.mc-vendor').textContent, 'Antigravity');
+                assert.strictEqual(hydrogen.querySelector('.mc-vendor').title, 'antigravity-gateway');
+                assert.ok(hydrogen.classList.contains('mc-monitor'));
+                assert.strictEqual(useText(hydrogen), '2进行中');
+                assert.strictEqual(limitOf(hydrogen).style.display, 'none', '透传只计数，不给改并行度');
+                assert.strictEqual(useText(rows()[2]), '0进行中');
+
+                // 只有透传、没有 tier 诊断时也出行；passthrough 缺省（旧后端）等同空
+                updateModelCalling({ tiers: [{ name: 'anthropic' }], passthrough: gateway });
+                assert.strictEqual(rows().length, 2);
+                assert.strictEqual(rows()[0], hydrogen, '行节点按键复用');
+                updateModelCalling({ tiers: [{ name: 'anthropic' }] });
+                assert.strictEqual(wrap.querySelector('.mc-empty').textContent, '无活跃模型调用');
+                console.log('mc passthrough harness OK');
+                """
+            ),
+        ),
+        "mc passthrough harness OK",
+    )
+
+
+@pytest.mark.skipif(_NODE is None, reason="node 不可用")
 def test_model_calling_limit_edit_flow(client: TestClient, tmp_path):
     """并行度编辑：只收 1 到 20 的整数；编辑中整张表不重绘；每次编辑只发一个 PUT；结束或超时后焦点回到按钮."""
     script = _inline_script(client.get("/dashboard").text)

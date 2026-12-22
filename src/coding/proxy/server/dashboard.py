@@ -2549,7 +2549,8 @@ function updateModelCalling(status) {
   if (!wrap) return;
   // 正在编辑并行度时不碰 DOM：输入框、焦点与已输入的内容都原样保留，编辑结束后由下一轮轮询同步
   if (_mcEditing) return;
-  const tiers = status.tiers || [];
+  // 路由 tier 在前，透传通道（如 Antigravity gateway，只计数）接在后面
+  const tiers = (status.tiers || []).concat(status.passthrough || []);
 
   const models = [];
   for (const tier of tiers) {

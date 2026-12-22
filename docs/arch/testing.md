@@ -105,7 +105,7 @@
 | 测试文件                     | 覆盖范围                                                |
 | ---------------------------- | ------------------------------------------------------- |
 | `test_app_routes.py`         | FastAPI 路由端点测试                                    |
-| `test_antigravity_gateway.py`| v1internal 信封旁路解析（model / Conversation ID / 首个 user 回合文本）、MockTransport 透传与 usage 落账参数、上游异常 → 502、会话标题准入规则（只认 `<USER_REQUEST>` 壳内文本）与响应后写入（写失败不影响透传）、落库后 Sessions API 可见、豁免前缀经 app 注入 |
+| `test_antigravity_gateway.py`| v1internal 信封旁路解析（model / Conversation ID / 首个 user 回合文本）、MockTransport 透传与 usage 落账参数、上游异常 → 502、会话标题准入规则（只认 `<USER_REQUEST>` 壳内文本）与响应后写入（写失败不影响透传）、落库后 Sessions API 可见、豁免前缀经 app 注入、生成请求在途计数（覆盖整个 SSE 流不重复计、流未迭代与各失败路径归零、控制面不计）与 `/api/status` 的 `passthrough` |
 | `test_cli_usage.py`          | CLI 用量查询命令                                        |
 | `test_banner.py`             | CLI Banner 显示                                         |
 | `test_logging_dual_write.py` | 日志双写机制                                            |
@@ -118,7 +118,7 @@
 | `test_dashboard_config_tab.py`| Config 页 HTML 接线、CSP/XSS 静态检查与 config.js Node harness（含保存后果清单与字段差异纯函数、保存栏结果态与关闭、行级移除撤销） |
 | `test_dashboard_subscription_card.py`| 订阅状态卡片 HTML 接线、XSS 静态检查、归并键一致性、单行 CSS 约束静态断言、合并渲染与拖拽状态机 Node harness（三类行 / 行序 / 用量格语法与分组排序 / 档位去重 / 并发守卫 / 列表外松开 / 多指 / 键盘调整 / 焦点保持 / 迟到快照 / 失败回滚 / 重绘保留滚动位置） |
 | `test_dashboard_charts.py`| 图表空态与堆叠填充：canvas 恒留在 DOM 中，无数据与有数据之间反复刷新不抛错，四张图的空态进出与实例引用清理（静态检查 + Node harness） |
-| `test_dashboard_overview.py`| Overview 布局硬约束（两栏、KPI 列、Model Calling 定宽列、页签下划线、渐隐提示）静态断言；KPI 区间标签（取数天数）与副行拆段、自选区间折算天数与本地日期、刷新途中改区间的补刷循环、Model Calling 行复用与并行度编辑全流程（含轮询不打断、单次提交、8 秒超时、编辑接力）、趋势页签切换与键盘、图表读屏摘要与分布图图例位置、订阅区溢出提示的 Node harness |
+| `test_dashboard_overview.py`| Overview 布局硬约束（两栏、KPI 列、Model Calling 定宽列、页签下划线、渐隐提示）静态断言；KPI 区间标签（取数天数）与副行拆段、自选区间折算天数与本地日期、刷新途中改区间的补刷循环、Model Calling 行复用（含透传行接在 tier 之后）与并行度编辑全流程（含轮询不打断、单次提交、8 秒超时、编辑接力）、趋势页签切换与键盘、图表读屏摘要与分布图图例位置、订阅区溢出提示的 Node harness |
 | `test_subscription_status.py`| 订阅状态聚合：被动信号解析、两家 fetcher（含模型族短名与上游缺字段容错）、TTL 服务、端点集成 |
 
 ### 2.9 其他
