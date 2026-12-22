@@ -2,6 +2,13 @@
 
 本文件基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/) 规范维护，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.6.28](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.28) - 2026-12-22
+
+> 本版主轴：Overview「Model Calling 实时状态」存在活跃调用的子模块行以语义绿高亮显示，空闲行保持默认样式。
+
+- feat(dashboard): **Model Calling 活跃调用子模块语义绿高亮**（#371）：此前卡片中所有模型行外观一致，在途/监控模型较多时不易一眼分辨当前正在调用的模型。现新增 `_mcIsActive` 判定（在途 `in_use > 0` 或当前排队 `pending > 0`），覆盖路由 tier（含 `limited` 与 `monitor` 模式）及 Antigravity `passthrough` 透传行；活跃行整块以语义绿底色（`rgba(63,185,80,.12)`）、左侧 3px 绿条及绿色在途数字高亮（使用 `box-shadow: inset` 保持网格与对齐零抖动），`0` 活跃行（含仅「曾排队 N」但当前无在途与排队的行）保持默认样式不变；
+- test / docs: `tests/test_dashboard_overview.py` 补充 CSS 规则、`_mcIsActive` 边界与 DOM 状态切换覆盖；[dashboard.md](docs/guide/dashboard.md) 同步活跃高亮口径；
+
 ## [v0.6.27](https://github.com/ThreeFish-AI/coding-proxy/releases/tag/v0.6.27) - 2026-12-22
 
 > 本版主轴：Overview「Model Calling 实时状态」显示 Antigravity 经 gateway 透传的在途模型调用。
