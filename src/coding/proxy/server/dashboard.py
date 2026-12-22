@@ -1018,8 +1018,15 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
       column-gap: 12px;
       min-height: 38px;
       padding: 6px 16px;
+      transition: background .2s ease, box-shadow .2s ease;
     }
     .mc-row + .mc-row { border-top: 1px solid rgba(255,255,255,.04); }
+    /* 存在活跃调用（在途或排队 > 0）时整块以语义绿高亮；inset 描边避免改动边框宽度引起行高或对齐抖动 */
+    .mc-row.mc-active {
+      background: rgba(63,185,80,.12);
+      box-shadow: inset 3px 0 0 var(--accent-green), inset 0 0 0 1px rgba(63,185,80,.28);
+    }
+    .mc-row.mc-active .mc-in { color: var(--accent-green); }
     /* 视口不少于 1280px 且不少于 3 行时排两列（更窄时模型名列连常见的带日期后缀的模型 ID 都要折行）：列间竖线，行间横线 */
     @media (min-width: 1280px) {
       .mc-list.mc-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -2471,6 +2478,10 @@ var _mcPendingEdit = null;   // 编辑期间点了另一行的上限：当前编
 
 function _mcRowKey(vendor, model) { return vendor + '/' + model; }
 
+function _mcIsActive(m) {
+  return Boolean(m) && (Number(m.in_use) > 0 || Number(m.pending) > 0);
+}
+
 function _mcEl(tag, cls, text) {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
@@ -2514,6 +2525,7 @@ function _mcUpdateRow(r, m) {
   r.m = m;   // 行缓存最近一次载荷：并行度改成功后用它就地重算，不等下一轮轮询
   const monitor = m.mode === 'monitor';
   r.row.classList.toggle('mc-monitor', monitor);
+  r.row.classList.toggle('mc-active', _mcIsActive(m));
   r.vendor.textContent = vendorShortName(m.vendor);
   r.model.textContent = m.model;
   r.model.title = _mcRowKey(m.vendor, m.model);
