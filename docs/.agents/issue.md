@@ -503,7 +503,7 @@ v0.6.2 用户报障：Antigravity 经 `CLOUD_CODE_URL=http://127.0.0.1:3392/api/
 
 **同类问题影响与处理注意事项**
 
-Antigravity 模型级用量统计当前唯一可用通道为②（agy CLI + `GEMINI_API_KEY`）；桌面模型流捕获只剩 MITM（自签 CA）或改 `app.asar`（升级即失效），属产品级投入未见授权不做。若未来 Antigravity 版本恢复 v1internal 模型面经 `CLOUD_CODE_URL`，gateway 与记账链路无需改动即可承接。
+2.32.1 时模型级用量统计只能走通道②（agy CLI + `GEMINI_API_KEY`），捕获桌面模型流只剩 MITM（自签 CA）或改 `app.asar`（升级即失效），属产品级投入未见授权不做。2026-12-22 按 2.41.1 复核：`language_server` 二进制有 4 处 `CLOUD_CODE_URL` 引用，模型调用改走 v1internal `:streamGenerateContent` 并经 gateway 落账（生产 `usage_log` 自 2026-11-28 起 3166 条 `generate_content`），gateway 与记账链路未改即承接，与上面的预判一致；`app.asar` 仍传 `--api_server_url=https://generativelanguage.googleapis.com`，只看 asar 会误判成模型流不经代理，以生产落账为准。改版边界未确认，文档按 2.41.1 / 2.32.1 分述。
 
 ---
 

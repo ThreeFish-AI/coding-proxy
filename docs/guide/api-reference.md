@@ -268,9 +268,28 @@ curl http://127.0.0.1:3392/api/status
         "failure_count": 0
       }
     }
+  ],
+  "passthrough": [
+    {
+      "name": "antigravity-gateway",
+      "diagnostics": {
+        "concurrency": {
+          "gemini-4-hydrogen": {
+            "mode": "monitor",
+            "in_use": 1,
+            "pending": 0,
+            "peak_pending_recent": 0,
+            "limit": null,
+            "available": null
+          }
+        }
+      }
+    }
   ]
 }
 ```
+
+`passthrough` 列出不在路由链里的透传通道的在途生成请求（目前只有 Antigravity gateway，未启用或还没有生成请求时为空数组），形状与 tier 的 `diagnostics.concurrency` 相同，固定是 monitor 模式：只计数，不能经 `PUT /api/concurrency` 改上限。
 
 ## 6. POST /api/reset
 
@@ -497,7 +516,7 @@ curl http://127.0.0.1:3392/api/gemini/v1beta/models/gemini-3.8-flash:generateCon
 
 ## 14. Antigravity 客户端透传端点
 
-`/api/antigravity/{rest:path}` catch-all 透传通道。Antigravity 客户端经 `CLOUD_CODE_URL=http://127.0.0.1:3392/api/antigravity` 接入后，经此抵达的 Cloud Code `v1internal` 协议流量（模型面 `:generateContent` / `:streamGenerateContent` / `:countTokens` 与控制面端点）字节级透传至 Google Antigravity 服务端；代理旁路解析 v1internal 信封落账用量（`client_category='antigravity'`，vendor 标签 `antigravity-gateway`，会话粒度取自信封内 `Conversation ID`），并把首条用户请求 `<USER_REQUEST>` 壳内的原文写入 `session_meta.title`（首写胜出，空标题由后续请求补写），经 `GET /api/dashboard/sessions` 的 `title` 字段返回；无壳请求不写标题，不影响透传。不转换协议、不保管凭据。覆盖范围注意（2026-11-16 桌面 2.32.1 真机实测）：`CLOUD_CODE_URL` 实际只接管控制面端点，桌面端模型调用流走硬编码的 `generativelanguage.googleapis.com` 直连、不经本端点，控制面流量落账 `unknown` / 0 token 属预期，详见 [配置字段参考 — antigravity_gateway](../arch/config-reference.md#12-antigravity_gateway--antigravity-客户端透传配置)。
+`/api/antigravity/{rest:path}` catch-all 透传通道。Antigravity 客户端经 `CLOUD_CODE_URL=http://127.0.0.1:3392/api/antigravity` 接入后，经此抵达的 Cloud Code `v1internal` 协议流量（模型面 `:generateContent` / `:streamGenerateContent` / `:countTokens` 与控制面端点）字节级透传至 Google Antigravity 服务端；代理旁路解析 v1internal 信封落账用量（`client_category='antigravity'`，vendor 标签 `antigravity-gateway`，会话粒度取自信封内 `Conversation ID`），并把首条用户请求 `<USER_REQUEST>` 壳内的原文写入 `session_meta.title`（首写胜出，空标题由后续请求补写），经 `GET /api/dashboard/sessions` 的 `title` 字段返回；无壳请求不写标题，不影响透传。不转换协议、不保管凭据。覆盖范围（2026-12-22 按 Antigravity 2.41.1 核对）：当前桌面版的模型调用与控制面都经本端点，生产自 2026-11-28 起有 `generate_content` 落账，控制面请求落账 `unknown` / 0 token 属预期；2.32.1 等旧版只接管控制面、模型流直连 `generativelanguage.googleapis.com`，详见 [配置字段参考 — antigravity_gateway](../arch/config-reference.md#12-antigravity_gateway--antigravity-客户端透传配置)。
 
 ```bash
 export CLOUD_CODE_URL="http://127.0.0.1:3392/api/antigravity"   # Antigravity 侧

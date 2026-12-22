@@ -12,6 +12,8 @@
 - **身份维度** — 落账 ``client_category='antigravity'``、
   ``vendor='antigravity-gateway'``（与反方向 vendor ``antigravity``
   的 cc 流量区分，避免定价/看板口径串台）；
+- **在途计数** — 生成类请求按信封 ``model`` 计入 monitor 模式并发槽位
+  （只计数、不排队），经 ``/api/status`` 的 ``passthrough`` 进入 Model Calling；
 - **不保管凭据** — IDE 登录态的 ``Authorization: Bearer`` 由客户端自带。
 """
 
@@ -21,7 +23,8 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator
-from typing import TYPE_CHECKING
+from contextlib import nullcontext
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
 import httpx
@@ -38,6 +41,7 @@ from ..passthrough_kernel import (
     iter_sse_tee,
 )
 from ..routing.subscription_signals import mark_vendor_active
+from ..vendors.concurrency import ModelConcurrencyController
 from .envelope import (
     RequestEnvelope,
     V1InternalStreamAccumulator,
@@ -92,6 +96,8 @@ class AntigravityGatewayHandler:
         )
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
+        # 在途生成请求计数：monitor 模式只计数，透传不做限流
+        self._in_flight = ModelConcurrencyController(None)
         # 豁免前缀名单：构造期二次归一化（strip + 去空），双重防御配置层
         # field_validator；存 tuple 以免别名持有配置上的可变 list
         self._title_exempt_prefixes: tuple[str, ...] = tuple(
@@ -124,6 +130,11 @@ class AntigravityGatewayHandler:
                 logger.warning("antigravity gateway client close error: %s", exc)
             self._client = None
 
+    def get_diagnostics(self) -> dict[str, Any]:
+        """运行时诊断（形状同 ``BaseVendor.get_diagnostics``）；没有生成请求时为空."""
+        concurrency = self._in_flight.get_diagnostics()
+        return {"concurrency": concurrency} if concurrency else {}
+
     # ── 请求处理入口 ───────────────────────────────────────────
 
     async def dispatch(
@@ -133,7 +144,6 @@ class AntigravityGatewayHandler:
     ) -> StarletteResponse:
         """处理单次 Antigravity 透传请求（``/api/antigravity/{rest_path}``）."""
         from fastapi.responses import Response as FastAPIResponse
-        from fastapi.responses import StreamingResponse
 
         if not self._config.enabled:
             return FastAPIResponse(
@@ -159,6 +169,43 @@ class AntigravityGatewayHandler:
 
         # 请求侧信封旁路解析（model / session_key / 首个 user 回合文本；失败静默）
         envelope = parse_request_envelope(body_bytes)
+
+        # 生成请求计入在途：这里的槽位覆盖连接与首字节等待，SSE 返回后由流生成器
+        # 另占一个；生成器从未被迭代（流开始前客户端就断开）时不会多计
+        tracked_model = (
+            (envelope.model or "unknown") if operation == "generate_content" else None
+        )
+        async with (
+            self._in_flight.track(tracked_model)
+            if tracked_model is not None
+            else nullcontext()
+        ):
+            return await self._relay(
+                method=method,
+                endpoint=endpoint,
+                query_string=query_string,
+                upstream_headers=upstream_headers,
+                body_bytes=body_bytes,
+                operation=operation,
+                envelope=envelope,
+                tracked_model=tracked_model,
+            )
+
+    async def _relay(
+        self,
+        *,
+        method: str,
+        endpoint: str,
+        query_string: str,
+        upstream_headers: dict[str, str],
+        body_bytes: bytes,
+        operation: str,
+        envelope: RequestEnvelope,
+        tracked_model: str | None,
+    ) -> StarletteResponse:
+        """转发到上游并旁路记账；``tracked_model`` 非空时 SSE 流全程计入在途."""
+        from fastapi.responses import Response as FastAPIResponse
+        from fastapi.responses import StreamingResponse
 
         start_ts = time.perf_counter()
         client = self._get_client()
@@ -203,6 +250,7 @@ class AntigravityGatewayHandler:
                     endpoint=endpoint,
                     start_ts=start_ts,
                     request_envelope=envelope,
+                    tracked_model=tracked_model,
                 ),
                 status_code=status,
                 headers=resp_headers,
@@ -285,15 +333,22 @@ class AntigravityGatewayHandler:
         endpoint: str,
         start_ts: float,
         request_envelope: RequestEnvelope,
+        tracked_model: str | None = None,
     ) -> AsyncIterator[bytes]:
         acc = V1InternalStreamAccumulator()
+        in_flight = (
+            self._in_flight.track(tracked_model)
+            if tracked_model is not None
+            else nullcontext()
+        )
         # try/finally：客户端中途断开（GeneratorExit 在 yield 处抛出）时，
         # 已累计的 usage 也要结算落账（Antigravity 取消生成是高频操作）
         try:
-            async for chunk in iter_sse_tee(
-                upstream_resp, acc.feed, log_name="antigravity gateway"
-            ):
-                yield chunk
+            async with in_flight:
+                async for chunk in iter_sse_tee(
+                    upstream_resp, acc.feed, log_name="antigravity gateway"
+                ):
+                    yield chunk
         finally:
             duration_ms = int((time.perf_counter() - start_ts) * 1000)
             extraction, evidence = acc.finalize(
