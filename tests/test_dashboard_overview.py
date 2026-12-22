@@ -159,6 +159,11 @@ def test_overview_css_constraints(client: TestClient):
     assert "rgba(88,166,255,.8)" in editable  # 虚线是非文字对比信息：对行底色不低于 3:1
     assert "width: 40px; height: 24px;" in _rule(html, ".mc-limit-input")
     assert "@media (min-width: 1280px)" in html and "@media (max-width: 759px)" in html
+    active_row = _rule(html, ".mc-row.mc-active")
+    assert "rgba(63,185,80,.12)" in active_row
+    assert "box-shadow: inset" in active_row
+    assert "var(--accent-green)" in active_row
+    assert "color: var(--accent-green)" in _rule(html, ".mc-row.mc-active .mc-in")
     assert "border-bottom-color: var(--accent-blue)" in _rule(
         html, '.trend-tab[aria-selected="true"]'
     )
@@ -216,6 +221,7 @@ def test_overview_scripts_avoid_unsafe_dom_writes(client: TestClient):
     for signature in (
         "function updateKPI(",
         "function updateModelCalling(",
+        "function _mcIsActive(",
         "function _mcBuildRow(",
         "function _mcUpdateRow(",
         "function _mcAnnounce(",
@@ -527,6 +533,7 @@ def _mc_harness(script: str, body: str) -> str:
         + _sources(
             script,
             "function _mcRowKey(",
+            "function _mcIsActive(",
             "function _mcEl(",
             "function _mcBuildRow(",
             "function _mcUpdateRow(",
@@ -659,9 +666,11 @@ def test_model_calling_lists_passthrough_after_tiers(client: TestClient, tmp_pat
                 assert.strictEqual(hydrogen.querySelector('.mc-vendor').textContent, 'Antigravity');
                 assert.strictEqual(hydrogen.querySelector('.mc-vendor').title, 'antigravity-gateway');
                 assert.ok(hydrogen.classList.contains('mc-monitor'));
+                assert.ok(hydrogen.classList.contains('mc-active'), '活跃透传行高亮');
                 assert.strictEqual(useText(hydrogen), '2进行中');
                 assert.strictEqual(limitOf(hydrogen).style.display, 'none', '透传只计数，不给改并行度');
                 assert.strictEqual(useText(rows()[2]), '0进行中');
+                assert.ok(!rows()[2].classList.contains('mc-active'), '0 进行中保持默认样式');
 
                 // 只有透传、没有 tier 诊断时也出行；passthrough 缺省（旧后端）等同空
                 updateModelCalling({ tiers: [{ name: 'anthropic' }], passthrough: gateway });
@@ -674,6 +683,99 @@ def test_model_calling_lists_passthrough_after_tiers(client: TestClient, tmp_pat
             ),
         ),
         "mc passthrough harness OK",
+    )
+
+
+@pytest.mark.skipif(_NODE is None, reason="node 不可用")
+def test_model_calling_active_row_highlight(client: TestClient, tmp_path):
+    """存在活跃调用（in_use > 0 或 pending > 0）的子模块行高亮（mc-active），0 活跃（含曾排队但当前空闲）保持默认样式."""
+    script = _inline_script(client.get("/dashboard").text)
+    _run_node(
+        tmp_path,
+        "mc_active_harness.js",
+        _mc_harness(
+            script,
+            textwrap.dedent(
+                r"""
+                // 纯判定边界：只有当前在途或当前排队 > 0 才算活跃；limit/available/曾排队与非正数不触发
+                for (const inactive of [
+                  null,
+                  undefined,
+                  {},
+                  { mode: 'monitor', in_use: 0, pending: 0 },
+                  { mode: 'limited', limit: 10, available: 10, in_use: 0, pending: 0, peak_pending_recent: 3 },
+                  { mode: 'monitor', in_use: -1, pending: 0 },
+                  { mode: 'monitor', in_use: null, pending: undefined },
+                  { mode: 'monitor', in_use: Number.NaN, pending: Number.NaN },
+                ]) {
+                  assert.strictEqual(_mcIsActive(inactive), false, JSON.stringify(inactive));
+                }
+                for (const active of [
+                  { mode: 'monitor', in_use: 1, pending: 0 },
+                  { mode: 'limited', limit: 10, available: 9, in_use: 1, pending: 0 },
+                  { mode: 'limited', limit: 4, available: 4, in_use: 0, pending: 1 },
+                ]) {
+                  assert.strictEqual(_mcIsActive(active), true, JSON.stringify(active));
+                }
+
+                const payload = Object.assign(
+                  _status(
+                    ['anthropic', {
+                      'claude-opus-5-5': ['monitor', null, 1, 0, 0],
+                      'claude-sonnet-5-5': ['monitor', null, 0, 0, 0],
+                    }],
+                    ['zhipu', {
+                      'glm-4.6': ['limited', 10, 3, 0, 0],
+                      'glm-4.5-air': ['limited', 6, 0, 0, 2],
+                      'glm-5': ['limited', 4, 0, 1, 0],
+                    }],
+                  ),
+                  {
+                    passthrough: _status([
+                      'antigravity-gateway',
+                      { 'gemini-4-hydrogen': ['monitor', null, 2, 0, 0], 'claude-opus-5-5-high': ['monitor', null, 0, 0, 0] },
+                    ]).tiers,
+                  },
+                );
+
+                updateModelCalling(payload);
+                const byKey = Object.fromEntries(rows().map((r) => [r.dataset.key, r]));
+                assert.strictEqual(byKey['anthropic/claude-opus-5-5'].classList.contains('mc-active'), true);
+                assert.strictEqual(byKey['anthropic/claude-sonnet-5-5'].classList.contains('mc-active'), false);
+                assert.strictEqual(byKey['zhipu/glm-4.6'].classList.contains('mc-active'), true);
+                assert.strictEqual(byKey['zhipu/glm-4.5-air'].classList.contains('mc-active'), false, '仅曾排队、当前 0 在途 0 排队不高亮');
+                assert.strictEqual(byKey['zhipu/glm-5'].classList.contains('mc-active'), true, '当前有排队时高亮');
+                assert.strictEqual(byKey['antigravity-gateway/gemini-4-hydrogen'].classList.contains('mc-active'), true);
+                assert.strictEqual(byKey['antigravity-gateway/claude-opus-5-5-high'].classList.contains('mc-active'), false);
+
+                // 同一批复用的 DOM 节点在轮询间从 0 → >0 → 0 切换时，mc-active 精确跟随变化
+                const opusNode = byKey['anthropic/claude-opus-5-5'];
+                const sonnetNode = byKey['anthropic/claude-sonnet-5-5'];
+                const airNode = byKey['zhipu/glm-4.5-air'];
+                updateModelCalling(_status(
+                  ['anthropic', {
+                    'claude-opus-5-5': ['monitor', null, 0, 0, 0],
+                    'claude-sonnet-5-5': ['monitor', null, 2, 0, 0],
+                  }],
+                  ['zhipu', {
+                    'glm-4.6': ['limited', 10, 0, 0, 0],
+                    'glm-4.5-air': ['limited', 6, 1, 0, 2],
+                    'glm-5': ['limited', 4, 0, 0, 1],
+                  }],
+                ));
+                assert.strictEqual(rows()[0], opusNode);
+                assert.strictEqual(rows()[1], sonnetNode);
+                assert.strictEqual(rows()[3], airNode);
+                assert.strictEqual(opusNode.classList.contains('mc-active'), false);
+                assert.strictEqual(sonnetNode.classList.contains('mc-active'), true);
+                assert.strictEqual(rows()[2].classList.contains('mc-active'), false);
+                assert.strictEqual(airNode.classList.contains('mc-active'), true);
+                assert.strictEqual(rows()[4].classList.contains('mc-active'), false);
+                console.log('mc active harness OK');
+                """
+            ),
+        ),
+        "mc active harness OK",
     )
 
 
@@ -748,6 +850,7 @@ def test_model_calling_limit_edit_flow(client: TestClient, tmp_path):
                   assert.strictEqual(rows().length, 4);
                   assert.strictEqual(useText(rows()[0]), '4/12');
                   assert.strictEqual(fillOf(rows()[0]).style.width, '33%');
+                  assert.ok(rows()[0].classList.contains('mc-active'), '修改并行度后活跃行保持绿色高亮');
                   assert.ok(btn.getAttribute('aria-label').includes('当前 12'));
                   assert.deepStrictEqual(asked, ['/api/status']);
                   // 输入框移除引发的 blur 不会再提交第二次（原实现在这里连发两个 PUT）
