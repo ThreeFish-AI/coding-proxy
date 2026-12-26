@@ -1,0 +1,277 @@
+http DELETE /api/session-vendor/{session_key}
+http DELETE/GET/HEAD/OPTIONS/PATCH/POST/PUT /api/anthropic/{rest_path:path}
+http DELETE/GET/HEAD/OPTIONS/PATCH/POST/PUT /api/antigravity/{rest_path:path}
+http DELETE/GET/HEAD/OPTIONS/PATCH/POST/PUT /api/gemini/{rest_path:path}
+http DELETE/GET/HEAD/OPTIONS/PATCH/POST/PUT /api/openai/{rest_path:path}
+http GET /
+http GET /api/config
+http GET /api/config/history
+http GET /api/config/history/{history_id}
+http GET /api/copilot/diagnostics
+http GET /api/copilot/models
+http GET /api/dashboard/clients
+http GET /api/dashboard/sessions
+http GET /api/dashboard/subscriptions
+http GET /api/dashboard/summary
+http GET /api/dashboard/timeline
+http GET /api/reauth/status
+http GET /api/session-vendor
+http GET /api/status
+http GET /dashboard
+http GET /favicon.ico
+http GET /favicon.svg
+http GET /health
+http HEAD /
+http MOUNT /static
+http POST /api/config/history/{history_id}/rollback
+http POST /api/dashboard/clients/{category}/setup
+http POST /api/reauth/{provider}
+http POST /api/reset
+http POST /v1/messages
+http POST /v1/messages/count_tokens
+http PUT /api/concurrency
+http PUT /api/config
+http PUT /api/session-vendor
+http PUT /api/tier-order
+cli coding-proxy auth
+cli coding-proxy auth login
+cli coding-proxy auth login option --provider|-p
+cli coding-proxy auth logout
+cli coding-proxy auth logout option --provider|-p
+cli coding-proxy auth reauth
+cli coding-proxy auth reauth argument provider required
+cli coding-proxy auth reauth option --port|-p
+cli coding-proxy auth reauth option --wait
+cli coding-proxy auth status
+cli coding-proxy config
+cli coding-proxy config export
+cli coding-proxy config export option --out|-o
+cli coding-proxy config import
+cli coding-proxy config import argument file required
+cli coding-proxy config import option --dry-run
+cli coding-proxy config path
+cli coding-proxy config reset
+cli coding-proxy config reset argument section required
+cli coding-proxy config set
+cli coding-proxy config set argument path required
+cli coding-proxy config set argument value required
+cli coding-proxy config set-secret
+cli coding-proxy config set-secret argument path required
+cli coding-proxy config set-secret option --env
+cli coding-proxy config set-secret option --stdin
+cli coding-proxy config set-secret option --clear
+cli coding-proxy config set-secret option --default-env
+cli coding-proxy config token
+cli coding-proxy reset
+cli coding-proxy reset option --port|-p
+cli coding-proxy reset option --vendor|-v
+cli coding-proxy session
+cli coding-proxy session bind
+cli coding-proxy session bind option --key|-k required
+cli coding-proxy session bind option --vendor|-v
+cli coding-proxy session bind option --model|-m
+cli coding-proxy session bind option --port|-p
+cli coding-proxy session list
+cli coding-proxy session list option --port|-p
+cli coding-proxy session unbind
+cli coding-proxy session unbind option --key|-k required
+cli coding-proxy session unbind option --port|-p
+cli coding-proxy start
+cli coding-proxy start option --config|-c
+cli coding-proxy start option --port|-p
+cli coding-proxy start option --host|-h
+cli coding-proxy status
+cli coding-proxy status option --port|-p
+cli coding-proxy usage
+cli coding-proxy usage option --days|-d
+cli coding-proxy usage option --week|-w
+cli coding-proxy usage option --month|-m
+cli coding-proxy usage option --total|-t
+cli coding-proxy usage option --vendor|-v
+cli coding-proxy usage option --model
+cli coding-proxy usage option --db
+config antigravity = {...}
+config antigravity.base_url = "https://generativelanguage.googleapis.com/v1beta"
+config antigravity.client_id = ""
+config antigravity.client_secret = ""
+config antigravity.enabled = false
+config antigravity.model_endpoint = "models/claude-sonnet-4-20250514"
+config antigravity.project_id = ""
+config antigravity.refresh_token = ""
+config antigravity.safety_settings = null
+config antigravity.timeout_ms = 300000
+config antigravity_circuit_breaker = {...}
+config antigravity_circuit_breaker.failure_threshold = 3
+config antigravity_circuit_breaker.max_recovery_seconds = 3600
+config antigravity_circuit_breaker.recovery_timeout_seconds = 300
+config antigravity_circuit_breaker.success_threshold = 2
+config antigravity_gateway = null
+config antigravity_gateway.base_url = "https://daily-cloudcode-pa.googleapis.com"
+config antigravity_gateway.connect_timeout_ms = 15000
+config antigravity_gateway.enabled = true
+config antigravity_gateway.timeout_ms = 300000
+config antigravity_quota_guard = {...}
+config antigravity_quota_guard.enabled = false
+config antigravity_quota_guard.probe_interval_seconds = 300
+config antigravity_quota_guard.threshold_percent = 99.0
+config antigravity_quota_guard.token_budget = 0
+config antigravity_quota_guard.window_hours = 5.0
+config auth = null
+config auth.github_client_id = <有默认值>
+config auth.google_client_id = <有默认值>
+config auth.google_client_secret = <有默认值>
+config auth.token_store_path = null
+config circuit_breaker = {...}
+config circuit_breaker.failure_threshold = 3
+config circuit_breaker.max_recovery_seconds = 3600
+config circuit_breaker.recovery_timeout_seconds = 300
+config circuit_breaker.success_threshold = 2
+config copilot = {...}
+config copilot.account_type = "individual"
+config copilot.base_url = ""
+config copilot.enabled = false
+config copilot.github_token = ""
+config copilot.models_cache_ttl_seconds = 300
+config copilot.timeout_ms = 300000
+config copilot.token_url = "https://api.github.com/copilot_internal/v2/token"
+config copilot_circuit_breaker = {...}
+config copilot_circuit_breaker.failure_threshold = 3
+config copilot_circuit_breaker.max_recovery_seconds = 3600
+config copilot_circuit_breaker.recovery_timeout_seconds = 300
+config copilot_circuit_breaker.success_threshold = 2
+config copilot_quota_guard = {...}
+config copilot_quota_guard.enabled = false
+config copilot_quota_guard.probe_interval_seconds = 300
+config copilot_quota_guard.threshold_percent = 99.0
+config copilot_quota_guard.token_budget = 0
+config copilot_quota_guard.window_hours = 5.0
+config database = null
+config database.compat_state_path = null
+config database.compat_state_ttl_seconds = 86400
+config database.path = null
+config failover = {...}
+config failover.error_message_patterns = ["quota", "limit exceeded", "usage cap", "capacity", "internal network failure"]
+config failover.error_types = ["rate_limit_error", "overloaded_error", "api_error"]
+config failover.status_codes = [429, 403, 503, 500, 529]
+config fallback = {...}
+config fallback.api_key = ""
+config fallback.base_url = "https://open.bigmodel.cn/api/anthropic"
+config fallback.concurrency = null
+config fallback.concurrency.default = 3
+config fallback.concurrency.models = null
+config fallback.enabled = true
+config fallback.timeout_ms = 3000000
+config logging = {...}
+config logging.backup_count = 5
+config logging.file = null
+config logging.level = "INFO"
+config logging.max_bytes = 5242880
+config model_mapping = [{"is_regex": true, "pattern": "claude-sonnet-.*", "target": "glm-5.1", "vendors": []}, {"is_regex": true, "pattern": "claude-opus-.*", "target": "glm-5.1", "vendors": []}, {"is_regex": true, "pattern": "claude-haiku-.*", "target": "glm-4.5-air", "vendors": []}, {"is_regex": true, "pattern": "claude-.*", "target": "glm-5.1", "vendors": []}]
+config model_mapping.is_regex = false
+config model_mapping.pattern = null
+config model_mapping.target = null
+config model_mapping.vendors = null
+config native_api = null
+config native_api.anthropic = null
+config native_api.anthropic.base_url = ""
+config native_api.anthropic.connect_timeout_ms = 15000
+config native_api.anthropic.enabled = true
+config native_api.anthropic.inject_include_usage = false
+config native_api.anthropic.timeout_ms = 300000
+config native_api.gemini = null
+config native_api.gemini.base_url = ""
+config native_api.gemini.connect_timeout_ms = 15000
+config native_api.gemini.enabled = true
+config native_api.gemini.inject_include_usage = false
+config native_api.gemini.timeout_ms = 300000
+config native_api.openai = null
+config native_api.openai.base_url = ""
+config native_api.openai.connect_timeout_ms = 15000
+config native_api.openai.enabled = true
+config native_api.openai.inject_include_usage = false
+config native_api.openai.timeout_ms = 300000
+config pricing = null
+config pricing.cache_read_cost_per_mtok = 0.0
+config pricing.cache_write_cost_per_mtok = 0.0
+config pricing.input_cost_per_mtok = 0.0
+config pricing.label = ""
+config pricing.model = null
+config pricing.online = true
+config pricing.output_cost_per_mtok = 0.0
+config pricing.vendor = null
+config primary = {...}
+config primary.base_url = "https://api.anthropic.com"
+config primary.enabled = true
+config primary.timeout_ms = 300000
+config quota_guard = {...}
+config quota_guard.enabled = false
+config quota_guard.probe_interval_seconds = 300
+config quota_guard.threshold_percent = 99.0
+config quota_guard.token_budget = 0
+config quota_guard.window_hours = 5.0
+config server = {...}
+config server.allowed_hosts = null
+config server.host = "127.0.0.1"
+config server.port = 3392
+config server.remote_admin = "deny"
+config session_policies = null
+config session_policies.bindable_models = null
+config session_policies.bindable_models.exclude = false
+config session_policies.bindable_models.label = null
+config session_policies.bindable_models.model = null
+config session_policies.bindable_models.tiers = null
+config session_policies.policies = null
+config session_policies.policies.match = null
+config session_policies.policies.match.client_category = null
+config session_policies.policies.match.session_keys = null
+config session_policies.policies.model = null
+config session_policies.policies.name = null
+config session_policies.policies.quota = null
+config session_policies.policies.quota.token_budget = 0
+config session_policies.policies.quota.window_hours = 24.0
+config session_policies.policies.tiers = null
+config session_policies.title_exempt_prefixes = null
+config session_policies.title_vendor_bindings = null
+config session_policies.title_vendor_bindings.prefix = null
+config session_policies.title_vendor_bindings.vendor = null
+config tiers = null
+config vendors = null
+config vendors.account_type = "individual"
+config vendors.api_key = ""
+config vendors.base_url = ""
+config vendors.circuit_breaker = null
+config vendors.circuit_breaker.failure_threshold = 3
+config vendors.circuit_breaker.max_recovery_seconds = 3600
+config vendors.circuit_breaker.recovery_timeout_seconds = 300
+config vendors.circuit_breaker.success_threshold = 2
+config vendors.client_id = ""
+config vendors.client_secret = ""
+config vendors.concurrency = null
+config vendors.concurrency.default = 3
+config vendors.concurrency.models = null
+config vendors.enabled = true
+config vendors.github_token = ""
+config vendors.model_endpoint = "models/claude-sonnet-4-20250514"
+config vendors.models_cache_ttl_seconds = 300
+config vendors.quota_guard = null
+config vendors.quota_guard.enabled = false
+config vendors.quota_guard.probe_interval_seconds = 300
+config vendors.quota_guard.threshold_percent = 99.0
+config vendors.quota_guard.token_budget = 0
+config vendors.quota_guard.window_hours = 5.0
+config vendors.refresh_token = ""
+config vendors.retry = null
+config vendors.retry.backoff_multiplier = 2.0
+config vendors.retry.initial_delay_ms = 500
+config vendors.retry.jitter = true
+config vendors.retry.max_delay_ms = 5000
+config vendors.retry.max_retries = 2
+config vendors.timeout_ms = 300000
+config vendors.token_url = "https://api.github.com/copilot_internal/v2/token"
+config vendors.vendor = null
+config vendors.weekly_quota_guard = null
+config vendors.weekly_quota_guard.enabled = false
+config vendors.weekly_quota_guard.probe_interval_seconds = 300
+config vendors.weekly_quota_guard.threshold_percent = 99.0
+config vendors.weekly_quota_guard.token_budget = 0
+config vendors.weekly_quota_guard.window_hours = 5.0

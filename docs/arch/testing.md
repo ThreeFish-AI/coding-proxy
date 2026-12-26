@@ -105,6 +105,7 @@
 | 测试文件                     | 覆盖范围                                                |
 | ---------------------------- | ------------------------------------------------------- |
 | `test_app_routes.py`         | FastAPI 路由端点测试                                    |
+| `test_interface_snapshot.py` | 对外接口快照：HTTP 路由、CLI 命令与参数、配置键与默认值 |
 | `test_antigravity_gateway.py`| v1internal 信封旁路解析（model / Conversation ID / 首个 user 回合文本）、MockTransport 透传与 usage 落账参数、上游异常 → 502、会话标题准入规则（只认 `<USER_REQUEST>` 壳内文本）与响应后写入（写失败不影响透传）、落库后 Sessions API 可见、豁免前缀经 app 注入、生成请求在途计数（覆盖整个 SSE 流不重复计、流未迭代与各失败路径归零、控制面不计）与 `/api/status` 的 `passthrough` |
 | `test_cli_usage.py`          | CLI 用量查询命令                                        |
 | `test_banner.py`             | CLI Banner 显示                                         |
