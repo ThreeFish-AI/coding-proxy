@@ -362,6 +362,8 @@ class AntigravityVendor(TokenBackendMixin, BaseVendor):
         self,
         request_body: dict[str, Any],
         headers: dict[str, str],
+        *,
+        resolved_model: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, str]]:
         """转换 Anthropic 请求并注入 Google OAuth token.
 
@@ -369,7 +371,9 @@ class AntigravityVendor(TokenBackendMixin, BaseVendor):
         - 标准 Gemini 模式：直接发送 Gemini 请求体到 generativelanguage.googleapis.com
         - v1internal 模式：将请求体包裹在 v1internal 信封中发送到 cloudcode-pa.googleapis.com
         """
-        resolved_model = self.map_model(request_body.get("model", "unknown"))
+        resolved_model = resolved_model or self.map_model(
+            request_body.get("model", "unknown")
+        )
         converted = convert_request(
             request_body,
             model=resolved_model,
@@ -492,9 +496,12 @@ class AntigravityVendor(TokenBackendMixin, BaseVendor):
         headers: dict[str, str],
     ) -> VendorResponse:
         """覆写: Gemini / v1internal 端点 + 响应逆转换."""
-        body, prepared_headers = await self._prepare_request(request_body, headers)
+        # 本请求的模型自己拿着：准备请求要等 token，之后 _last_* 可能已是别人的
+        resolved_model = self.map_model(request_body.get("model", "unknown"))
+        body, prepared_headers = await self._prepare_request(
+            request_body, headers, resolved_model=resolved_model
+        )
         client = self._get_client()
-        resolved_model = self._last_resolved_model
         if self._is_v1internal_mode():
             # v1internal 端点需要完整路径（冒号格式）覆盖 base_url 的 path 部分
             endpoint = "/v1internal:generateContent"
@@ -540,9 +547,11 @@ class AntigravityVendor(TokenBackendMixin, BaseVendor):
         headers: dict[str, str],
     ) -> AsyncIterator[bytes]:
         """覆写: Gemini / v1internal SSE 流 -> Anthropic SSE 流适配."""
-        body, prepared_headers = await self._prepare_request(request_body, headers)
+        resolved_model = self.map_model(request_body.get("model", "unknown"))
+        body, prepared_headers = await self._prepare_request(
+            request_body, headers, resolved_model=resolved_model
+        )
         client = self._get_client()
-        resolved_model = self._last_resolved_model
         if self._is_v1internal_mode():
             endpoint = "/v1internal:streamGenerateContent?alt=sse"
         else:
