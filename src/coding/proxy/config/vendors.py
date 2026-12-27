@@ -4,19 +4,36 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+# 并行度的合法范围：default、按模型取值、运行时调整同一条规则
+MIN_CONCURRENCY, MAX_CONCURRENCY = 1, 20
+
+
+def is_valid_concurrency(value: object) -> bool:
+    return type(value) is int and MIN_CONCURRENCY <= value <= MAX_CONCURRENCY
+
 
 class ZhipuConcurrencyConfig(BaseModel):
     """Zhipu 每模型并发限制配置."""
 
-    default: int = Field(default=3, ge=1, le=20, description="全局默认并行度")
+    default: int = Field(
+        default=3,
+        ge=MIN_CONCURRENCY,
+        le=MAX_CONCURRENCY,
+        description="全局默认并行度",
+    )
     models: dict[str, int] = Field(
         default_factory=dict,
         description="按映射后模型名自定义并行度（覆盖 default）",
     )
 
     def get_limit(self, model: str) -> int:
-        """获取指定模型的并行度限制."""
-        return self.models.get(model, self.default)
+        """获取指定模型的并行度限制.
+
+        ``models`` 里小于 1 的值按 default：保存时已拒绝，但以前存进去的 0
+        会让请求永远排队。
+        """
+        limit = self.models.get(model, self.default)
+        return limit if limit >= MIN_CONCURRENCY else self.default
 
 
 class AnthropicConfig(BaseModel):

@@ -83,6 +83,7 @@ from .store import (
     StoreTxn,
 )
 from .ui_registry import find_spec, is_hidden, registry_payload
+from .vendors import MAX_CONCURRENCY, MIN_CONCURRENCY, is_valid_concurrency
 
 logger = logging.getLogger(__name__)
 
@@ -285,6 +286,17 @@ def _check_vendors(value: Any, errors: list, rules: list) -> None:
                     allow_empty=url_field == "base_url",
                 )
         _check_numbers(strip_vendor_secrets(vendor), loc, rules)
+        concurrency = vendor.get("concurrency")
+        models = concurrency.get("models") if isinstance(concurrency, dict) else None
+        if isinstance(models, dict):
+            rules += [
+                _err(
+                    [*loc, "concurrency", "models", model],
+                    f"并行度必须为 {MIN_CONCURRENCY}–{MAX_CONCURRENCY} 的整数",
+                )
+                for model, limit in models.items()
+                if not is_tmpl(limit) and not is_valid_concurrency(limit)
+            ]
 
 
 def _check_model_mapping(value: Any, errors: list, rules: list) -> None:

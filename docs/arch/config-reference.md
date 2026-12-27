@@ -185,6 +185,8 @@
 | `default` | int            | `3`    | 全局默认并行度（适用于所有未在 `models` 中显式覆盖的模型）；取值范围 `[1, 20]`   |
 | `models`  | map[str → int] | `{}`   | 按映射后模型名（如 `glm-5v-turbo` / `glm-5.1` / `glm-4.5-air`）自定义并行度上限 |
 
+`models` 的每个值与 `default` 同一范围：保存时只收 `[1, 20]` 的整数。升级前已经存进去的越界值不挡启动，也不挡同一 section 其他字段的保存，其中小于 1 的按 `default` 执行。
+
 配置示例（Dashboard → Config 或 `config set vendors.zhipu.concurrency '{...}'`）：
 
 ```yaml
