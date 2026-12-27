@@ -14,6 +14,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from coding.proxy.compat.canonical import (
     CompatibilityDecision,
@@ -21,6 +23,7 @@ from coding.proxy.compat.canonical import (
     build_canonical_request,
 )
 from coding.proxy.config.session_policy import TitleVendorBinding
+from coding.proxy.routing.circuit_breaker import CircuitBreaker
 from coding.proxy.routing.executor import (
     _VENDOR_PROTOCOL_LABEL_MAP,
     _build_semantic_rejection_diagnostic,
@@ -33,6 +36,7 @@ from coding.proxy.routing.executor import (
     _log_vendor_response_error,
     _RouteExecutor,
 )
+from coding.proxy.routing.router import RequestRouter
 from coding.proxy.routing.session_manager import RouteSessionManager
 from coding.proxy.routing.session_policy import SessionPolicyResolver
 from coding.proxy.routing.session_title import (
@@ -46,6 +50,7 @@ from coding.proxy.routing.session_title import (
 )
 from coding.proxy.routing.tier import VendorTier
 from coding.proxy.routing.usage_recorder import UsageRecorder
+from coding.proxy.server.routes import register_core_routes
 from coding.proxy.vendors.base import (
     BaseVendor,
     NoCompatibleVendorError,
@@ -571,6 +576,94 @@ class TestExecuteStream:
             "RuntimeError: stream corrupted" not in r.getMessage()
             for r in caplog.records
         )
+
+
+# ── 流式中途断开 ─────────────────────────────────────────
+
+_MESSAGE_START = (
+    b'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1",'
+    b'"type":"message","role":"assistant","content":[],"model":"m",'
+    b'"usage":{"input_tokens":3,"output_tokens":0}}}\n\n'
+)
+
+
+def _upstream_status_error(status: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "https://upstream.invalid/v1/messages")
+    return httpx.HTTPStatusError(
+        f"upstream {status}",
+        request=request,
+        response=httpx.Response(status, json={"error": {}}, request=request),
+    )
+
+
+def _two_stream_tiers(
+    exc: Exception, *, emit_first: bool
+) -> tuple[list[VendorTier], list[str]]:
+    """首家（可先吐一个 message_start）抛出 exc，次家正常返回。返回层级与调用记录。"""
+    calls: list[str] = []
+
+    async def _first(*a, **kw):
+        calls.append("first")
+        if emit_first:
+            yield _MESSAGE_START
+        raise exc
+
+    async def _second(*a, **kw):
+        calls.append("second")
+        yield _MESSAGE_START
+
+    tiers = []
+    for name, stream in (("first", _first), ("second", _second)):
+        vendor = _mock_vendor(name)
+        vendor.send_message_stream = stream
+        tiers.append(_make_tier(vendor, circuit_breaker=CircuitBreaker()))
+    return tiers, calls
+
+
+def _post_stream(tiers: list[VendorTier]) -> str:
+    app = FastAPI()
+    register_core_routes(app, RequestRouter(tiers))
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/messages",
+            json={"model": "claude-opus-4-6", "stream": True, "messages": []},
+        )
+    return response.text
+
+
+_STREAM_ERRORS = {
+    "read_error": lambda: httpx.ReadError("cut"),
+    "read_timeout": lambda: httpx.ReadTimeout("slow"),
+    "remote_protocol_error": lambda: httpx.RemoteProtocolError("closed"),
+    "unexpected_error": lambda: RuntimeError("boom"),
+    "status_error": lambda: _upstream_status_error(529),
+    "token_error": lambda: TokenAcquireError("expired"),
+}
+
+
+class TestStreamInterruptedAfterData:
+    """流式已经吐出数据后上游出错：不能再换下一家拼第二个 message_start。"""
+
+    @pytest.mark.parametrize("make_exc", _STREAM_ERRORS.values(), ids=_STREAM_ERRORS)
+    def test_client_gets_one_message_start_then_error_event(self, make_exc):
+        tiers, calls = _two_stream_tiers(make_exc(), emit_first=True)
+
+        body = _post_stream(tiers)
+
+        assert body.count("event: message_start") == 1
+        assert "event: error" in body.split("event: message_start", 1)[1]
+        assert calls == ["first"]
+        assert tiers[0].circuit_breaker.get_info()["failure_count"] == 1
+
+    @pytest.mark.parametrize("make_exc", _STREAM_ERRORS.values(), ids=_STREAM_ERRORS)
+    def test_fails_over_when_nothing_was_sent(self, make_exc):
+        tiers, calls = _two_stream_tiers(make_exc(), emit_first=False)
+
+        body = _post_stream(tiers)
+
+        assert body.count("event: message_start") == 1
+        assert "event: error" not in body
+        assert calls == ["first", "second"]
 
 
 # ── 错误处理测试 ─────────────────────────────────────────

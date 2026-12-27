@@ -1110,6 +1110,10 @@ class _RouteExecutor:
                             usage,
                             vendor_label=_VENDOR_PROTOCOL_LABEL_MAP.get(tier.name),
                         )
+                        # 数据一旦发给客户端就不能再换下一家（会拼出第二个
+                        # message_start），之后的错误按末层处理：记失败并抛出。
+                        if chunk:
+                            is_last = True
                         yield chunk, tier.name
 
                 info = self._recorder.build_usage_info(usage)
