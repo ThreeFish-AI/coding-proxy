@@ -620,13 +620,17 @@ def _two_stream_tiers(
     return tiers, calls
 
 
-def _post_stream(tiers: list[VendorTier]) -> str:
+def _post_stream(tiers: list[VendorTier], messages: list | None = None) -> str:
     app = FastAPI()
     register_core_routes(app, RequestRouter(tiers))
     with TestClient(app) as client:
         response = client.post(
             "/v1/messages",
-            json={"model": "claude-opus-4-6", "stream": True, "messages": []},
+            json={
+                "model": "claude-opus-4-6",
+                "stream": True,
+                "messages": messages or [],
+            },
         )
     return response.text
 
@@ -664,6 +668,42 @@ class TestStreamInterruptedAfterData:
         assert body.count("event: message_start") == 1
         assert "event: error" not in body
         assert calls == ["first", "second"]
+
+
+# ── 流式 400 的错误体没有可读的 message ─────────────────────
+
+_TOOL_RESULT_MESSAGES = [
+    {
+        "role": "user",
+        "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "x"}],
+    }
+]
+
+_REJECTIONS = {
+    "plain_text": b"Bad Request\n",
+    "null_message": b'{"error":{"type":"invalid_request_error","message":null}}',
+    "no_message": b'{"error":{"type":"invalid_request_error"}}',
+    "object_message": b'{"error":{"type":"invalid_request_error","message":{"a":1}}}',
+    "number_message": b'{"error":{"type":"invalid_request_error","message":1210}}',
+    "numeric_type": b'{"error":{"type":400,"message":"tool_result mismatch"}}',
+}
+
+
+@pytest.mark.parametrize("content", _REJECTIONS.values(), ids=_REJECTIONS)
+def test_stream_rejection_without_readable_message_tries_next_tier(content):
+    request = httpx.Request("POST", "https://upstream.invalid/v1/messages")
+    rejection = httpx.HTTPStatusError(
+        "upstream 400",
+        request=request,
+        response=httpx.Response(400, content=content, request=request),
+    )
+    tiers, calls = _two_stream_tiers(rejection, emit_first=False)
+
+    body = _post_stream(tiers, _TOOL_RESULT_MESSAGES)
+
+    assert calls == ["first", "second"]
+    assert "event: error" not in body
+    assert tiers[0].circuit_breaker.get_info()["failure_count"] == 0
 
 
 # ── 错误处理测试 ─────────────────────────────────────────

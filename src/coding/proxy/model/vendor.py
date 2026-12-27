@@ -62,7 +62,8 @@ def extract_error_message(
     if isinstance(resp_body, dict):
         error = resp_body.get("error")
         if isinstance(error, dict):
-            return error.get("message")
+            message = error.get("message")
+            return None if message is None else str(message)
         if isinstance(error, str):
             return error
         message = resp_body.get("message")

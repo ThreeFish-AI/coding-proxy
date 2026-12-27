@@ -452,7 +452,9 @@ def _log_http_error_detail(
             err = payload.get("error", {})
             if isinstance(err, dict):
                 detail_parts.append(f"  error_type={err.get('type', 'N/A')}")
-                detail_parts.append(f"  error_msg={err.get('message', 'N/A')[:200]}")
+                detail_parts.append(
+                    f"  error_msg={str(err.get('message') or 'N/A')[:200]}"
+                )
     else:
         # httpx 的传输异常常无消息（底层 anyio ClosedResourceError / EndOfStream 等被
         # 映射为空文案）：补上异常链，区分「上游断流」与「本地关闭 client」（如旧 generation 强制关闭）
@@ -1646,7 +1648,7 @@ class _RouteExecutor:
                         "trying next tier without recording failure",
                         tier.name,
                         error.get("type") if isinstance(error, dict) else None,
-                        stream_err_msg[:500],
+                        str(stream_err_msg or "N/A")[:500],
                         diagnostic,
                     )
                 return True, tier.name, exc

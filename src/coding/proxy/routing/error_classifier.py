@@ -65,7 +65,8 @@ def is_structural_validation_error(
     """
     if status_code != 400:
         return False
-    normalized_message = (error_message or "").lower()
+    # 错误体来自上游 JSON，message / type 不一定是字符串
+    normalized_message = str(error_message or "").lower()
     return any(
         marker.lower() in normalized_message for marker in _STRUCTURAL_ERROR_MARKERS
     )
@@ -86,10 +87,11 @@ def is_semantic_rejection(
     ):
         return False
 
-    normalized_type = (error_type or "").strip().lower()
+    normalized_type = str(error_type or "").strip().lower()
     if normalized_type == "invalid_request_error":
         return True
-    normalized_message = (error_message or "").lower()
+    error_message = str(error_message or "")
+    normalized_message = error_message.lower()
     return any(
         marker in normalized_message
         for marker in (
@@ -103,8 +105,7 @@ def is_semantic_rejection(
             "bad request",  # 覆盖 Copilot 等返回纯文本 "Bad Request" 的场景
         )
     ) or any(
-        marker in (error_message or "")
-        for marker in _VENDOR_CN_SEMANTIC_REJECTION_MARKERS
+        marker in error_message for marker in _VENDOR_CN_SEMANTIC_REJECTION_MARKERS
     )
 
 
