@@ -63,7 +63,7 @@ def convert_response(response: dict[str, Any]) -> dict[str, Any]:
             )
 
     usage = response.get("usage", {}) or {}
-    cached_tokens = (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
+    cached_tokens = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
     content_blocks = [*text_blocks, *tool_use_blocks]
 
     return {

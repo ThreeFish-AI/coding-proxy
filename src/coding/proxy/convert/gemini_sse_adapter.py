@@ -44,7 +44,7 @@ async def adapt_sse_stream(
                 logger.debug("SSE chunk JSON 解析失败，跳过: %s", payload[:200])
                 continue
 
-            meta = data.get("usageMetadata", {})
+            meta = data.get("usageMetadata") or {}
             if "promptTokenCount" in meta:
                 input_tokens = meta["promptTokenCount"]
             if "candidatesTokenCount" in meta:

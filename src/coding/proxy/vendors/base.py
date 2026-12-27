@@ -445,7 +445,8 @@ class BaseVendor(ABC):
                 response.status_code, response, vendor_resp
             )
 
-        usage = resp_body.get("usage", {}) if isinstance(resp_body, dict) else {}
+        usage = resp_body.get("usage") if isinstance(resp_body, dict) else None
+        usage = usage if isinstance(usage, dict) else {}  # 上游可能写成 null
         return VendorResponse(
             status_code=response.status_code,
             raw_body=raw_content,

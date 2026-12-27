@@ -434,8 +434,9 @@ def _normalize_openai_chunk(
     """
     chunks: list[bytes] = []
 
-    # 1. Token 用量更新（委托给 State）
-    state.update_usage(data.get("usage", {}))
+    # 1. Token 用量更新（委托给 State）；中间帧可能带 "usage": null
+    if isinstance(usage := data.get("usage"), dict):
+        state.update_usage(usage)
 
     choices = data.get("choices", [])
     if not choices:
