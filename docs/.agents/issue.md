@@ -40,6 +40,7 @@
 | I-028 | Sessions 页标题被 Orca 注入模板占位（上下文续接、派发 worker、跨 Agent 交接、记忆整理等）；推导器加 Orca 拆包，历史 39 条按转录回填 | ✅ 已完成 | 2026-12-21 | [详情](#I-028) |
 | I-029 | 全仓审计复现的 11 个缺陷：流式中途换家、缓存 token 算两遍、非流式成功不记成功、坏配置值挡住启动等；按缺陷分提交修复 | ✅ 已完成 | 2026-12-27 | [详情](#I-029) |
 | I-030 | 删掉两批没用或重复的函数、字段、旧名字、`copilot_urls` 垫片和包入口转发；从包入口导入的写法要改成子模块全路径 | ✅ 已完成 | 2026-12-27 | [详情](#I-030) |
+| I-031 | 锁文件里 7 个包共 65 条公开漏洞；逐包升级，`uv lock -P` 不写版本时会为了保住旧依赖停在旧版本 | ✅ 已完成 | 2026-12-28 | [详情](#I-031) |
 
 ---
 
@@ -983,3 +984,29 @@ Antigravity 会话 `23a44a12-…` 的标题是 `[Conversation context carried ov
 
 - `from coding.proxy.model import UsageInfo` 这类从包入口导入的写法现在会 ImportError，要改成 `from coding.proxy.model.vendor import UsageInfo`；
 - 尚未处理：只剩测试在用的函数、没人读的参数与字段、`routing/executor.py` 里的两个旧名字、`vendors/base.py` 对三个 Copilot 诊断类的转发（要和 `model/vendor.py` 里的重复定义一起删）。
+
+<a id="I-031"></a>
+## I-031：锁文件里 7 个包共 65 条公开漏洞；逐包升级
+
+**问题描述**
+
+OSV 查 `uv.lock`：certifi、anyio、starlette、idna（运行时）与 filelock、virtualenv、pytest（开发）共中 65 条，含 2 条严重。升级后 0 条。
+
+**表因根因**
+
+锁文件停在漏洞公开前的版本，`uv sync` 一直按它装。
+
+**处理方式**
+
+只改 `uv.lock`，逐包提交。取同大版本线里发布满一周的最新版。filelock 例外，3.28.0 → 4.7.0 跨大版本：3.x 没有修复版，最后一批到 4.3.0 才修完。starlette 升到 1.11.2 前，用新旧两套依赖各起一个代理对比：差别在静态文件的 Range / `If-None-Match: *` / 405 头、路径末尾 `%0A` 回 404、原生透传对 `%3F` 不再拼两遍查询串。
+
+**后续防范**
+
+- `uv lock -P <包>` 会尽量保住其它包的旧版本：anyio 因此停在 4.14.2（4.15 起要求更新的 typing-extensions），输出里不提示。逐包核对最新版，用 `-P 包==版本` 写明；
+- 连带升级的包默认取最新，可能发布不满一周（这次是 python-discovery 1.9.16），同样要写明版本；
+- 测试碰不到 virtualenv / filelock，升完用临时的 `PRE_COMMIT_HOME` 跑一遍 `pre-commit run`，让它用新版本重建 hook 环境。
+
+**同类问题影响与处理注意事项**
+
+- virtualenv 21.2.4 限定 `filelock<4`，两者只能一起升；
+- 升级后测试输出多一条 `StarletteDeprecationWarning`（TestClient 要换 httpx2），现在只是告警。
