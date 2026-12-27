@@ -304,7 +304,7 @@ classDiagram
         +is_rate_limited : bool
     }
 
-    note for VendorTier "路由器的最小调度单元\n聚合 vendor + CB + QG + WQG + Retry + RL"
+    note for VendorTier "路由器的最小调度单元\n聚合 vendor + CB + QG + WQG + RL"
 
     style VendorTier fill:#1a5276,color:#fff
 ```

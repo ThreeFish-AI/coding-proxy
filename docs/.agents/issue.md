@@ -38,7 +38,7 @@
 | I-026 | 订阅状态面板 Claude 被动采集真机回访（部署后回访）；v0.6.17 实测三家在位，Claude 行按预期等待首个订阅请求 | ✅ 已完成 | 2026-12-05 | [详情](#I-026) |
 | I-027 | 合盖睡眠后熔断迟迟不到期，开盖仍报 400「无可用供应商层级」；熔断 / 限速 / 配额 / token 过期改用计入睡眠的时钟 | ✅ 已完成 | 2026-12-17 | [详情](#I-027) |
 | I-028 | Sessions 页标题被 Orca 注入模板占位（上下文续接、派发 worker、跨 Agent 交接、记忆整理等）；推导器加 Orca 拆包，历史 39 条按转录回填 | ✅ 已完成 | 2026-12-21 | [详情](#I-028) |
-| I-030 | 删掉两批无人引用的函数、字段、旧名字、`copilot_urls` 垫片和包入口转发；从包入口导入的写法要改成子模块全路径 | ✅ 已完成 | 2026-12-27 | [详情](#I-030) |
+| I-030 | 删掉两批没用或重复的函数、字段、旧名字、`copilot_urls` 垫片和包入口转发；从包入口导入的写法要改成子模块全路径 | ✅ 已完成 | 2026-12-27 | [详情](#I-030) |
 
 ---
 
@@ -917,7 +917,7 @@ Antigravity 会话 `23a44a12-…` 的标题是 `[Conversation context carried ov
 - `[会话命名]` / `[记忆压缩]` 存量标题在 160 字截断前没有 `Session:` 行，推不出交接名，保持原样。
 
 <a id="I-030"></a>
-## I-030：两批无人引用的代码清减；包入口不再转发子模块里的名字
+## I-030：两批没用或重复的代码清减；包入口不再转发子模块里的名字
 
 **问题描述**
 
@@ -929,7 +929,7 @@ Antigravity 会话 `23a44a12-…` 的标题是 `[Conversation context carried ov
 
 **处理方式**
 
-分两批删除，`docs/arch/vendors.md` §7 写明 v2 才移除的 10 个旧名字保留。HTTP 路由、CLI 参数、配置键由 `tests/test_interface_snapshot.py` 钉住，删除前后一致。`routing`、`vendors`、`model`、`compat`、`auth`、`auth.providers`、`convert`、`config`、`antigravity_gateway` 九个包入口不再转发任何名字；`native_api` 只留 `NativeProxyHandler`、`register_native_api_routes`、`ExtractionResult`、`extract_usage`，后两个首次访问时加载三家抽取器，这个副作用要保留。
+分两批删除，[vendors.md](../arch/vendors.md) §7 写明 v2 才移除的 10 个旧名字保留。`copilot_urls` 垫片和四个下划线旧名字删之前有调用方，它们已改从 `vendors/copilot_models.py` 导入。HTTP 路由、CLI 参数、配置键由 `tests/test_interface_snapshot.py` 钉住，删除前后一致。`routing`、`vendors`、`model`、`compat`、`auth`、`auth.providers`、`convert`、`config`、`antigravity_gateway` 九个包入口不再转发任何名字；`native_api` 只留 `NativeProxyHandler`、`register_native_api_routes`、`ExtractionResult`、`extract_usage`，后两个首次访问时加载三家抽取器，这个副作用要保留。
 
 **后续防范**
 
