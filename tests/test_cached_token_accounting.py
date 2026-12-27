@@ -308,6 +308,57 @@ def _completion(usage: dict) -> dict:
     return {"choices": [{"message": message, "finish_reason": "stop"}], "usage": usage}
 
 
+# ── 只有 prompt_tokens 时，输入同样要减缓存 ─────────────────
+
+_OPENAI_SHAPES = {
+    "cache_top_level": (
+        {"prompt_tokens": 120, "cache_read_input_tokens": 40},
+        (80, 40),
+    ),
+    "cache_nested": (
+        {"prompt_tokens": 120, "prompt_tokens_details": {"cached_tokens": 40}},
+        (80, 40),
+    ),
+    "no_cache": ({"prompt_tokens": 120}, (120, 0)),
+}
+_SHAPES = _OPENAI_SHAPES | {
+    "anthropic": ({"input_tokens": 80, "cache_read_input_tokens": 40}, (80, 40)),
+}
+
+
+@pytest.mark.parametrize(("usage", "expected"), _SHAPES.values(), ids=_SHAPES)
+def test_message_input_excludes_cache(usage, expected):
+    body = {"id": "m1", "content": [], "usage": {**usage, "output_tokens": 2}}
+
+    _, row = _send([_kimi(_reply(body))])
+
+    assert (row["input_tokens"], row["cache_read_tokens"]) == expected
+
+
+@pytest.mark.parametrize(("usage", "expected"), _SHAPES.values(), ids=_SHAPES)
+def test_stream_message_start_input_excludes_cache(usage, expected):
+    body = _sse(
+        {"type": "message_start", "message": {"id": "m1", "usage": usage}},
+        {"type": "message_delta", "usage": {"output_tokens": 2}},
+    )
+
+    _, row = _send([_kimi(_reply(body))], stream=True)
+
+    assert (row["input_tokens"], row["cache_read_tokens"]) == expected
+
+
+@pytest.mark.parametrize(
+    ("usage", "expected"), _OPENAI_SHAPES.values(), ids=_OPENAI_SHAPES
+)
+def test_copilot_message_input_excludes_cache(usage, expected):
+    body = _completion({**usage, "completion_tokens": 2})
+
+    response, row = _send([_copilot(_reply(body))])
+
+    assert (row["input_tokens"], row["cache_read_tokens"]) == expected
+    assert response.json()["usage"]["input_tokens"] == expected[0]
+
+
 # ── 用量写成 null：照样交付，不算这家失败 ───────────────────
 
 

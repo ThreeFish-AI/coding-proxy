@@ -28,7 +28,9 @@ from ..model.vendor import (  # noqa: F401
     decode_error_body,
     decode_json_body,
     extract_error_message,
+    prompt_cached_tokens,
     sanitize_headers_for_synthetic_response,
+    uncached_input_tokens,
 )
 
 # ── 废弃别名（向后兼容旧名称） ──────────────────────────
@@ -447,16 +449,20 @@ class BaseVendor(ABC):
 
         usage = resp_body.get("usage") if isinstance(resp_body, dict) else None
         usage = usage if isinstance(usage, dict) else {}  # 上游可能写成 null
+        input_tokens = usage.get("input_tokens", 0)
+        cache_read = usage.get("cache_read_input_tokens", 0)
+        if not input_tokens:  # 只有 prompt_tokens：它含缓存，和流式一样扣掉
+            cache_read = prompt_cached_tokens(usage)
+            input_tokens = uncached_input_tokens(usage.get("prompt_tokens"), cache_read)
         return VendorResponse(
             status_code=response.status_code,
             raw_body=raw_content,
             usage=UsageInfo(
-                input_tokens=usage.get("input_tokens", 0)
-                or usage.get("prompt_tokens", 0),
+                input_tokens=input_tokens,
                 output_tokens=usage.get("output_tokens", 0)
                 or usage.get("completion_tokens", 0),
                 cache_creation_tokens=usage.get("cache_creation_input_tokens", 0),
-                cache_read_tokens=usage.get("cache_read_input_tokens", 0),
+                cache_read_tokens=cache_read,
                 request_id=resp_body.get("id", "")
                 if isinstance(resp_body, dict)
                 else "",

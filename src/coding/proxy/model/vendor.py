@@ -123,6 +123,13 @@ class UsageInfo:
         )
 
 
+def prompt_cached_tokens(usage: dict[str, Any]) -> int:
+    """缓存命中数：``cache_read_input_tokens``，或 OpenAI 嵌套的 ``cached_tokens``."""
+    details = usage.get("prompt_tokens_details")
+    nested = details.get("cached_tokens") if isinstance(details, dict) else None
+    return usage.get("cache_read_input_tokens") or nested or 0
+
+
 def uncached_input_tokens(total: int | None, cached: int | None) -> int:
     """OpenAI / Gemini 口径的输入总数含缓存命中部分，记账的输入要扣掉它."""
     return max(int(total or 0) - int(cached or 0), 0)

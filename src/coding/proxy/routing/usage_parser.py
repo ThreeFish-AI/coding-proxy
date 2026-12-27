@@ -38,6 +38,22 @@ def set_uncached_input(usage: dict, total: int) -> None:
         )
 
 
+def _set_cache_read_and_input(usage: dict, u: dict) -> None:
+    """记缓存命中数与输入.
+
+    Anthropic 的 ``input_tokens`` 本来就不含缓存；只有 ``prompt_tokens`` 时它含缓存。
+    """
+    _set_if_nonzero(usage, "cache_read_tokens", u.get("cache_read_input_tokens", 0))
+    # OpenAI 嵌套字段（与非流式 extractor 口径对齐）
+    pdetails = u.get("prompt_tokens_details")
+    if isinstance(pdetails, dict):
+        _set_if_nonzero(usage, "cache_read_tokens", pdetails.get("cached_tokens", 0))
+    if u.get("input_tokens"):
+        usage["input_tokens"] = u["input_tokens"]
+    else:
+        set_uncached_input(usage, u.get("prompt_tokens", 0))
+
+
 def _nested_cached_tokens_key(raw_usage: dict[str, Any]) -> str:
     """探测 OpenAI details 嵌套的 cached_tokens，返回可归因的取值路径（无则空串）."""
     for parent in ("prompt_tokens_details", "input_tokens_details"):
@@ -196,14 +212,10 @@ def parse_usage_from_chunk(
         msg = data.get("message", {})
         u = msg.get("usage") if isinstance(msg, dict) else None
         if isinstance(u, dict):
-            input_tokens = u.get("input_tokens", 0) or u.get("prompt_tokens", 0)
-            _set_if_nonzero(usage, "input_tokens", input_tokens)
             _set_if_nonzero(
                 usage, "cache_creation_tokens", u.get("cache_creation_input_tokens", 0)
             )
-            _set_if_nonzero(
-                usage, "cache_read_tokens", u.get("cache_read_input_tokens", 0)
-            )
+            _set_cache_read_and_input(usage, u)
             if "id" in msg:
                 usage["request_id"] = msg["id"]
             if "model" in msg:
@@ -221,25 +233,12 @@ def parse_usage_from_chunk(
         if isinstance(u, dict):
             output_tokens = u.get("output_tokens", 0) or u.get("completion_tokens", 0)
             cache_creation_tokens = u.get("cache_creation_input_tokens", 0)
-            cache_read_tokens = u.get("cache_read_input_tokens", 0)
 
             _set_if_nonzero(usage, "output_tokens", output_tokens)
             _set_if_nonzero(usage, "cache_creation_tokens", cache_creation_tokens)
-            _set_if_nonzero(usage, "cache_read_tokens", cache_read_tokens)
+            _set_cache_read_and_input(usage, u)
 
-            # OpenAI details 子字段（与非流式 extractor 口径对齐）：
-            # prompt_tokens_details.cached_tokens → cache_read；
             # completion_tokens_details.reasoning_tokens → extra_usage
-            pdetails = u.get("prompt_tokens_details")
-            if isinstance(pdetails, dict):
-                _set_if_nonzero(
-                    usage, "cache_read_tokens", pdetails.get("cached_tokens", 0)
-                )
-            # Anthropic 的 input_tokens 本来就不含缓存，prompt_tokens 含缓存
-            if u.get("input_tokens"):
-                usage["input_tokens"] = u["input_tokens"]
-            else:
-                set_uncached_input(usage, u.get("prompt_tokens", 0))
             cdetails = u.get("completion_tokens_details")
             if isinstance(cdetails, dict):
                 reasoning = cdetails.get("reasoning_tokens")
