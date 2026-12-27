@@ -2,11 +2,16 @@
 
 from pathlib import Path
 
+import pytest
+
+from coding.proxy.config.home import legacy_home_yaml_path
+from coding.proxy.config.importer import boot
 from coding.proxy.config.loader import (
     _deep_merge,
     _get_default_config_path,
     load_config,
 )
+from coding.proxy.config.schema import ProxyConfig
 
 
 def test_load_from_explicit_path(tmp_path: Path):
@@ -595,3 +600,55 @@ class TestDefaultConfigAvailability:
 
         cfg = load_config()
         assert cfg.session_policies.bindable_models == []
+
+
+# ── 顶层字段留空当作没写 ─────────────────────────────────────
+
+
+@pytest.fixture
+def cfg_file(tmp_path: Path) -> Path:
+    return tmp_path / "user.yaml"
+
+
+def _load(cfg_file: Path, text: str) -> ProxyConfig:
+    cfg_file.write_text(text, encoding="utf-8")
+    return load_config(cfg_file)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [k for k in ProxyConfig.model_fields if k != "tiers"] + ["anthropic", "zhipu"],
+)
+def test_blank_top_level_field_means_not_written(cfg_file, key):
+    assert _load(cfg_file, f"{key}:\n") == _load(cfg_file, "{}\n")
+
+
+def test_blank_field_keeps_its_neighbours(cfg_file):
+    cfg = _load(cfg_file, "pricing:\nvendors:\nserver:\n  port: 4001\n")
+
+    defaults = _load(cfg_file, "{}\n")
+    assert (cfg.pricing, cfg.vendors) == (defaults.pricing, defaults.vendors)
+    assert cfg.server.port == 4001
+
+
+def test_empty_list_still_clears_and_blank_tiers_still_means_vendor_order(cfg_file):
+    assert _load(cfg_file, "pricing: []\n").pricing == []
+    assert _load(cfg_file, "tiers:\n").tiers is None
+
+
+def test_old_yaml_with_blank_fields_is_imported_with_defaults(cfg_file):
+    """旧 YAML 导入走同一个读取入口，留空的字段一样用默认值。"""
+    legacy = legacy_home_yaml_path()
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text(
+        "pricing:\nvendors:\nmodel_mapping:\nserver:\n  port: 4001\n",
+        encoding="utf-8",
+    )
+
+    resolved = boot(None).resolved
+
+    defaults = _load(cfg_file, "{}\n")
+    assert resolved.mode == "store"
+    assert resolved.config.pricing == defaults.pricing
+    assert resolved.config.vendors == defaults.vendors
+    assert resolved.config.server.port == 4001

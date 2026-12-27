@@ -10,6 +10,7 @@ import json
 import logging
 from typing import Any
 
+from ..model.vendor import uncached_input_tokens
 from ..vendors.base import UsageInfo
 
 logger = logging.getLogger(__name__)
@@ -22,6 +23,35 @@ def _set_if_nonzero(usage: dict, key: str, value: int) -> None:
     """
     if value is not None and value != 0:
         usage[key] = value
+
+
+def set_uncached_input(usage: dict, total: int) -> None:
+    """记下含缓存的输入总数（OpenAI / Gemini 口径），``input_tokens`` 取净值.
+
+    每帧都按已知的总数与缓存数重算，须在 ``cache_read_tokens`` 写入之后调用：
+    后到的缓存扣得掉先到的总数，净值 0 写得进去，不带缓存的帧也不会冲回总数。
+    """
+    _set_if_nonzero(usage, "_input_total_tokens", total)
+    if "_input_total_tokens" in usage:
+        usage["input_tokens"] = uncached_input_tokens(
+            usage["_input_total_tokens"], usage.get("cache_read_tokens", 0)
+        )
+
+
+def _set_cache_read_and_input(usage: dict, u: dict) -> None:
+    """记缓存命中数与输入.
+
+    Anthropic 的 ``input_tokens`` 本来就不含缓存；只有 ``prompt_tokens`` 时它含缓存。
+    """
+    _set_if_nonzero(usage, "cache_read_tokens", u.get("cache_read_input_tokens", 0))
+    # OpenAI 嵌套字段（与非流式 extractor 口径对齐）
+    pdetails = u.get("prompt_tokens_details")
+    if isinstance(pdetails, dict):
+        _set_if_nonzero(usage, "cache_read_tokens", pdetails.get("cached_tokens", 0))
+    if u.get("input_tokens"):
+        usage["input_tokens"] = u["input_tokens"]
+    else:
+        set_uncached_input(usage, u.get("prompt_tokens", 0))
 
 
 def _nested_cached_tokens_key(raw_usage: dict[str, Any]) -> str:
@@ -182,14 +212,10 @@ def parse_usage_from_chunk(
         msg = data.get("message", {})
         u = msg.get("usage") if isinstance(msg, dict) else None
         if isinstance(u, dict):
-            input_tokens = u.get("input_tokens", 0) or u.get("prompt_tokens", 0)
-            _set_if_nonzero(usage, "input_tokens", input_tokens)
             _set_if_nonzero(
                 usage, "cache_creation_tokens", u.get("cache_creation_input_tokens", 0)
             )
-            _set_if_nonzero(
-                usage, "cache_read_tokens", u.get("cache_read_input_tokens", 0)
-            )
+            _set_cache_read_and_input(usage, u)
             if "id" in msg:
                 usage["request_id"] = msg["id"]
             if "model" in msg:
@@ -206,23 +232,13 @@ def parse_usage_from_chunk(
         u = data.get("usage")
         if isinstance(u, dict):
             output_tokens = u.get("output_tokens", 0) or u.get("completion_tokens", 0)
-            input_tokens = u.get("input_tokens", 0) or u.get("prompt_tokens", 0)
             cache_creation_tokens = u.get("cache_creation_input_tokens", 0)
-            cache_read_tokens = u.get("cache_read_input_tokens", 0)
 
             _set_if_nonzero(usage, "output_tokens", output_tokens)
-            _set_if_nonzero(usage, "input_tokens", input_tokens)
             _set_if_nonzero(usage, "cache_creation_tokens", cache_creation_tokens)
-            _set_if_nonzero(usage, "cache_read_tokens", cache_read_tokens)
+            _set_cache_read_and_input(usage, u)
 
-            # OpenAI details 子字段（与非流式 extractor 口径对齐）：
-            # prompt_tokens_details.cached_tokens → cache_read；
             # completion_tokens_details.reasoning_tokens → extra_usage
-            pdetails = u.get("prompt_tokens_details")
-            if isinstance(pdetails, dict):
-                _set_if_nonzero(
-                    usage, "cache_read_tokens", pdetails.get("cached_tokens", 0)
-                )
             cdetails = u.get("completion_tokens_details")
             if isinstance(cdetails, dict):
                 reasoning = cdetails.get("reasoning_tokens")
@@ -254,9 +270,9 @@ def parse_usage_from_chunk(
                 thoughts_tc = int(um.get("thoughtsTokenCount", 0) or 0)
                 tool_use_tc = int(um.get("toolUsePromptTokenCount", 0) or 0)
 
-                _set_if_nonzero(usage, "input_tokens", prompt_tc)
                 _set_if_nonzero(usage, "output_tokens", cand_tc)
                 _set_if_nonzero(usage, "cache_read_tokens", cached_tc)
+                set_uncached_input(usage, prompt_tc)
 
                 # 非规范字段以 extra_usage 字典暂存,后续由 UsageRecorder 序列化到 extra_usage_json
                 if thoughts_tc > 0 or tool_use_tc > 0:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -877,3 +879,71 @@ def test_map_model_with_reason_distinguishes_rule_hit_from_default():
     resolved2, reason2 = vendor.map_model_with_reason("totally-unknown-model")
     assert resolved2 != "totally-unknown-model"
     assert reason2 == "default"
+
+
+# --- 并发请求各用各的模型 ---
+
+
+def _concurrent_vendor(*, v1internal: bool):
+    """opus / haiku 映射到不同上游模型；取 token 时让出控制权，让另一个请求插进来."""
+    rules = [
+        ModelMappingRule(
+            pattern=f"claude-{x}-*", target=f"{x}-up", vendors=["antigravity"]
+        )
+        for x in ("opus", "haiku")
+    ]
+    extra = (
+        {"base_url": "https://up.invalid/v1internal", "project_id": "p"}
+        if v1internal
+        else {}
+    )
+    vendor = AntigravityVendor(
+        AntigravityConfig(**extra), FailoverConfig(), ModelMapper(rules)
+    )
+
+    async def token() -> str:
+        await asyncio.sleep(0.01)
+        return "fake"
+
+    vendor._token_manager.get_token = token
+    vendor._project_discovery_attempted = True
+    sent: dict[str, str] = {}  # 请求正文里的模型 → 实际发给上游的模型
+    reply_body = {
+        "candidates": [{"content": {"parts": [{"text": "ok"}]}, "finishReason": "STOP"}]
+    }
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        asked = body.get("request", body)["contents"][0]["parts"][0]["text"]
+        sent[asked] = body.get("model") or request.url.path.split("/")[-1].split(":")[0]
+        if "stream" in str(request.url):
+            sse = f"data: {json.dumps(reply_body)}\n\n".encode()
+            return httpx.Response(
+                200, content=sse, headers={"content-type": "text/event-stream"}
+            )
+        return httpx.Response(200, json=reply_body)
+
+    vendor._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(reply), base_url="https://up.invalid"
+    )
+    return vendor, sent
+
+
+@pytest.mark.parametrize("v1internal", [False, True], ids=["gla", "v1internal"])
+@pytest.mark.parametrize("stream", [False, True], ids=["message", "stream"])
+async def test_concurrent_requests_keep_their_own_model(stream, v1internal):
+    vendor, sent = _concurrent_vendor(v1internal=v1internal)
+
+    async def call(model: str):
+        body = {"model": model, "messages": [{"role": "user", "content": model}]}
+        if stream:
+            return [c async for c in vendor.send_message_stream(body, {})]
+        return await vendor.send_message(body, {})
+
+    results = await asyncio.gather(call("claude-opus-4-6"), call("claude-haiku-4-5"))
+
+    assert sent == {"claude-opus-4-6": "opus-up", "claude-haiku-4-5": "haiku-up"}
+    if not stream:  # 记账用的模型也各记各的
+        assert [r.model_served for r in results] == ["opus-up", "haiku-up"]
+    # 诊断接口照样报最近一次的模型
+    assert vendor.get_diagnostics()["resolved_model"] in ("opus-up", "haiku-up")

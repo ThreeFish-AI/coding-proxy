@@ -26,10 +26,12 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from ..model.vendor import uncached_input_tokens
 from ..passthrough_kernel import ExtractionResult
 from ..routing.usage_parser import (
     append_usage_evidence,
     build_usage_evidence_records,
+    set_uncached_input,
 )
 
 logger = logging.getLogger(__name__)
@@ -240,7 +242,10 @@ def extract_v1internal_usage(body: dict[str, Any]) -> ExtractionResult:
         return ExtractionResult(request_id=request_id, model_served=model_served)
 
     result = ExtractionResult(
-        input_tokens=_as_int(um.get("promptTokenCount")),
+        input_tokens=uncached_input_tokens(
+            _as_int(um.get("promptTokenCount")),
+            _as_int(um.get("cachedContentTokenCount")),
+        ),
         output_tokens=_as_int(um.get("candidatesTokenCount")),
         cache_read_tokens=_as_int(um.get("cachedContentTokenCount")),
         request_id=request_id,
@@ -333,9 +338,9 @@ class V1InternalStreamAccumulator:
         um = payload_frame.get("usageMetadata")
         if not isinstance(um, dict):
             return
-        _set_if_nonzero(u, "input_tokens", um.get("promptTokenCount"))
         _set_if_nonzero(u, "output_tokens", um.get("candidatesTokenCount"))
         _set_if_nonzero(u, "cache_read_tokens", um.get("cachedContentTokenCount"))
+        set_uncached_input(u, _as_int(um.get("promptTokenCount")))
         extra = u.setdefault("extra_usage", {})
         if isinstance(extra, dict):
             for k, extra_key in _EXTRA_KEY_MAP.items():

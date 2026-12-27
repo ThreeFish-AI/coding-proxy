@@ -4,11 +4,22 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .home import default_compat_db_str, default_usage_db_str
 
 RemoteAdminPolicy = Literal["deny", "token"]
+
+# logging 认得的级别名；TRACE 由 uvicorn 在装日志前注册
+_LOG_LEVELS = frozenset(
+    "TRACE DEBUG INFO WARN WARNING ERROR CRITICAL FATAL NOTSET".split()
+)
+
+
+def normalize_log_level(value: object) -> str | None:
+    """日志级别名归一为大写；认不出的返回 None."""
+    name = value.upper() if isinstance(value, str) else None
+    return name if name in _LOG_LEVELS else None
 
 
 class ServerConfig(BaseModel):
@@ -47,6 +58,12 @@ class LoggingConfig(BaseModel):
     file: str | None = None
     max_bytes: int = 5 * 1024 * 1024
     backup_count: int = 5
+
+    @field_validator("level", mode="before")
+    @classmethod
+    def _normalize_level(cls, value: object) -> str:
+        # 写入时另有校验；这里兜住以前存进去的坏值和没设的 ${VAR}，不挡启动
+        return normalize_log_level(value) or "INFO"
 
 
 __all__ = ["RemoteAdminPolicy", "ServerConfig", "DatabaseConfig", "LoggingConfig"]

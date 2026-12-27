@@ -14,13 +14,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from coding.proxy.compat.canonical import (
     CompatibilityDecision,
     CompatibilityStatus,
     build_canonical_request,
 )
+from coding.proxy.config.resiliency import FailoverConfig
+from coding.proxy.config.routing import ModelPricingEntry
 from coding.proxy.config.session_policy import TitleVendorBinding
+from coding.proxy.config.vendors import KimiConfig
+from coding.proxy.pricing import PricingTable
+from coding.proxy.routing.circuit_breaker import CircuitBreaker
 from coding.proxy.routing.executor import (
     _VENDOR_PROTOCOL_LABEL_MAP,
     _build_semantic_rejection_diagnostic,
@@ -33,6 +40,9 @@ from coding.proxy.routing.executor import (
     _log_vendor_response_error,
     _RouteExecutor,
 )
+from coding.proxy.routing.model_mapper import ModelMapper
+from coding.proxy.routing.quota_guard import QuotaGuard
+from coding.proxy.routing.router import RequestRouter
 from coding.proxy.routing.session_manager import RouteSessionManager
 from coding.proxy.routing.session_policy import SessionPolicyResolver
 from coding.proxy.routing.session_title import (
@@ -46,6 +56,7 @@ from coding.proxy.routing.session_title import (
 )
 from coding.proxy.routing.tier import VendorTier
 from coding.proxy.routing.usage_recorder import UsageRecorder
+from coding.proxy.server.routes import register_core_routes
 from coding.proxy.vendors.base import (
     BaseVendor,
     NoCompatibleVendorError,
@@ -54,6 +65,7 @@ from coding.proxy.vendors.base import (
     VendorCapabilities,
     VendorResponse,
 )
+from coding.proxy.vendors.kimi import KimiVendor
 from coding.proxy.vendors.token_manager import TokenAcquireError
 
 # ── Mock 供应商工厂 ─────────────────────────────────────────
@@ -571,6 +583,360 @@ class TestExecuteStream:
             "RuntimeError: stream corrupted" not in r.getMessage()
             for r in caplog.records
         )
+
+
+# ── 流式中途断开 ─────────────────────────────────────────
+
+_MESSAGE_START = (
+    b'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1",'
+    b'"type":"message","role":"assistant","content":[],"model":"m",'
+    b'"usage":{"input_tokens":3,"output_tokens":0}}}\n\n'
+)
+
+
+def _upstream_status_error(status: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "https://upstream.invalid/v1/messages")
+    return httpx.HTTPStatusError(
+        f"upstream {status}",
+        request=request,
+        response=httpx.Response(status, json={"error": {}}, request=request),
+    )
+
+
+def _two_stream_tiers(
+    exc: Exception, *, emit_first: bool
+) -> tuple[list[VendorTier], list[str]]:
+    """首家（可先吐一个 message_start）抛出 exc，次家正常返回。返回层级与调用记录。"""
+    calls: list[str] = []
+
+    async def _first(*a, **kw):
+        calls.append("first")
+        if emit_first:
+            yield _MESSAGE_START
+        raise exc
+
+    async def _second(*a, **kw):
+        calls.append("second")
+        yield _MESSAGE_START
+
+    tiers = []
+    for name, stream in (("first", _first), ("second", _second)):
+        vendor = _mock_vendor(name)
+        vendor.send_message_stream = stream
+        tiers.append(_make_tier(vendor, circuit_breaker=CircuitBreaker()))
+    return tiers, calls
+
+
+def _post_stream(tiers: list[VendorTier], messages: list | None = None) -> str:
+    app = FastAPI()
+    register_core_routes(app, RequestRouter(tiers))
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/messages",
+            json={
+                "model": "claude-opus-4-6",
+                "stream": True,
+                "messages": messages or [],
+            },
+        )
+    return response.text
+
+
+_STREAM_ERRORS = {
+    "read_error": lambda: httpx.ReadError("cut"),
+    "read_timeout": lambda: httpx.ReadTimeout("slow"),
+    "remote_protocol_error": lambda: httpx.RemoteProtocolError("closed"),
+    "unexpected_error": lambda: RuntimeError("boom"),
+    "status_error": lambda: _upstream_status_error(529),
+    "token_error": lambda: TokenAcquireError("expired"),
+}
+
+
+class TestStreamInterruptedAfterData:
+    """流式已经吐出数据后上游出错：不能再换下一家拼第二个 message_start。"""
+
+    @pytest.mark.parametrize("make_exc", _STREAM_ERRORS.values(), ids=_STREAM_ERRORS)
+    def test_client_gets_one_message_start_then_error_event(self, make_exc):
+        tiers, calls = _two_stream_tiers(make_exc(), emit_first=True)
+
+        body = _post_stream(tiers)
+
+        assert body.count("event: message_start") == 1
+        assert "event: error" in body.split("event: message_start", 1)[1]
+        assert calls == ["first"]
+        assert tiers[0].circuit_breaker.get_info()["failure_count"] == 1
+
+    @pytest.mark.parametrize("make_exc", _STREAM_ERRORS.values(), ids=_STREAM_ERRORS)
+    def test_fails_over_when_nothing_was_sent(self, make_exc):
+        tiers, calls = _two_stream_tiers(make_exc(), emit_first=False)
+
+        body = _post_stream(tiers)
+
+        assert body.count("event: message_start") == 1
+        assert "event: error" not in body
+        assert calls == ["first", "second"]
+
+
+# ── 流式 400 的错误体没有可读的 message ─────────────────────
+
+_TOOL_RESULT_MESSAGES = [
+    {
+        "role": "user",
+        "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "x"}],
+    }
+]
+
+_REJECTIONS = {
+    "plain_text": b"Bad Request\n",
+    "null_message": b'{"error":{"type":"invalid_request_error","message":null}}',
+    "no_message": b'{"error":{"type":"invalid_request_error"}}',
+    "object_message": b'{"error":{"type":"invalid_request_error","message":{"a":1}}}',
+    "number_message": b'{"error":{"type":"invalid_request_error","message":1210}}',
+    "numeric_type": b'{"error":{"type":400,"message":"tool_result mismatch"}}',
+}
+
+
+@pytest.mark.parametrize("content", _REJECTIONS.values(), ids=_REJECTIONS)
+def test_stream_rejection_without_readable_message_tries_next_tier(content):
+    request = httpx.Request("POST", "https://upstream.invalid/v1/messages")
+    rejection = httpx.HTTPStatusError(
+        "upstream 400",
+        request=request,
+        response=httpx.Response(400, content=content, request=request),
+    )
+    tiers, calls = _two_stream_tiers(rejection, emit_first=False)
+
+    body = _post_stream(tiers, _TOOL_RESULT_MESSAGES)
+
+    assert calls == ["first", "second"]
+    assert "event: error" not in body
+    assert tiers[0].circuit_breaker.get_info()["failure_count"] == 0
+
+
+# ── 非流式成功要记成功 ──────────────────────────────────────
+
+
+def _message_tiers(*sends, **tier_kwargs) -> list[VendorTier]:
+    """按顺序建层级，每层的 send_message 走给定的回应（列表则逐次取）。"""
+    tiers = []
+    for index, send in enumerate(sends):
+        vendor = _mock_vendor(f"v{index}")
+        vendor.send_message = AsyncMock(
+            **(
+                {"side_effect": send}
+                if isinstance(send, list)
+                else {"return_value": send}
+            )
+        )
+        vendor.should_trigger_failover.side_effect = lambda status, body: status >= 500
+        tiers.append(
+            _make_tier(
+                vendor,
+                circuit_breaker=CircuitBreaker(failure_threshold=3),
+                **tier_kwargs,
+            )
+        )
+    return tiers
+
+
+def _post_messages(tiers: list[VendorTier], times: int = 1) -> list:
+    app = FastAPI()
+    register_core_routes(app, RequestRouter(tiers))
+    body = {"model": "claude-opus-4-6", "messages": []}
+    with TestClient(app) as client:
+        return [client.post("/v1/messages", json=body) for _ in range(times)]
+
+
+def _ok(raw: bytes = b'{"ok":1}', **usage) -> VendorResponse:
+    return VendorResponse(status_code=200, raw_body=raw, usage=UsageInfo(**usage))
+
+
+def _error(status: int) -> VendorResponse:
+    return VendorResponse(
+        status_code=status,
+        raw_body=b'{"error":{"type":"api_error","message":"boom"}}',
+        error_type="api_error",
+        error_message="boom",
+    )
+
+
+def test_message_success_resets_failure_count():
+    tiers = _message_tiers([_error(500), _ok()] * 4, _ok())
+
+    _post_messages(tiers, times=8)
+
+    assert tiers[0].vendor.send_message.await_count == 8
+    assert tiers[0].circuit_breaker.get_info()["state"] == "closed"
+
+
+def test_message_success_feeds_quota_windows():
+    usage = _ok(
+        input_tokens=3,
+        output_tokens=5,
+        cache_creation_tokens=7,
+        cache_read_tokens=11,
+    )
+    guards = {
+        name: QuotaGuard(enabled=True, token_budget=10**6)
+        for name in ("quota_guard", "weekly_quota_guard")
+    }
+    tiers = _message_tiers(usage, **guards)
+
+    _post_messages(tiers)
+
+    assert [g.get_info()["window_usage_tokens"] for g in guards.values()] == [26, 26]
+
+
+def test_message_success_with_null_usage_is_returned_as_is():
+    partial = _ok(
+        b'{"mine":1}',
+        input_tokens=3,
+        output_tokens=None,
+        cache_creation_tokens=None,
+        cache_read_tokens=None,
+    )
+    guard = QuotaGuard(enabled=True, token_budget=10**6)
+    tiers = _message_tiers(partial, _ok(), quota_guard=guard)
+    # 带单价表跑：和真实应用一样要算费用
+    price = ModelPricingEntry(vendor="v0", model="v0-model", input_cost_per_mtok=1)
+    router = RequestRouter(tiers)
+    router.set_pricing_table(PricingTable([price]))
+    app = FastAPI()
+    register_core_routes(app, router)
+
+    with TestClient(app) as client:
+        response = client.post("/v1/messages", json={"model": "m", "messages": []})
+
+    assert response.content == b'{"mine":1}'
+    assert tiers[1].vendor.send_message.await_count == 0
+    assert tiers[0].circuit_breaker.get_info()["failure_count"] == 0
+    assert guard.get_info()["window_usage_tokens"] == 3
+
+
+def test_message_error_response_is_not_a_success():
+    tiers = _message_tiers(_error(404))
+    tiers[0].record_failure()
+
+    _post_messages(tiers)
+
+    assert tiers[0].circuit_breaker.get_info()["failure_count"] == 1
+
+
+# ── 429 响应体读不出内容时也按 retry-after 冷却 ─────────────
+
+_THROTTLE_BODIES = {
+    "empty": b"",
+    "json_null": b"null",
+    "null_error": b'{"error":null}',
+    "null_message": b'{"error":{"type":null,"message":null}}',
+    "string_error": b'{"error":"slow down"}',
+    "normal": b'{"error":{"type":"rate_limit_error","message":"slow"}}',
+}
+
+
+@pytest.mark.parametrize("content", _THROTTLE_BODIES.values(), ids=_THROTTLE_BODIES)
+def test_message_429_cools_down_for_retry_after(content):
+    def upstream(request: httpx.Request) -> httpx.Response:
+        headers = {"retry-after": "30", "content-type": "application/json"}
+        return httpx.Response(429, content=content, headers=headers)
+
+    kimi = KimiVendor(KimiConfig(api_key="fake"), ModelMapper([]), FailoverConfig())
+    kimi._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(upstream), base_url="https://up.invalid"
+    )
+    tiers = [_make_tier(kimi), *_message_tiers(_ok())]
+
+    (response,) = _post_messages(tiers)
+
+    assert response.status_code == 200
+    assert round(tiers[0].rate_limit_remaining_seconds) in (32, 33)
+
+
+# ── 后面的层没得试时，交出最后一次真实的上游错误 ─────────────
+
+
+def _open_circuit(tier: VendorTier) -> VendorTier:
+    while tier.circuit_breaker.can_execute():
+        tier.record_failure()
+    return tier
+
+
+_REFUSALS = {
+    "500": _error(500),
+    "400_semantic": VendorResponse(
+        status_code=400,
+        raw_body=b'{"error":{"type":"invalid_request_error","message":"bad"}}',
+        error_type="invalid_request_error",
+        error_message="bad",
+    ),
+}
+
+
+@pytest.mark.parametrize("refusal", _REFUSALS.values(), ids=_REFUSALS)
+def test_message_error_is_returned_when_later_tiers_are_open(refusal):
+    tiers = _message_tiers(refusal, _ok())
+    _open_circuit(tiers[1])
+
+    (response,) = _post_messages(tiers)
+
+    assert response.status_code == refusal.status_code
+    assert response.content == refusal.raw_body
+
+
+def test_message_error_of_the_last_tried_tier_wins():
+    tiers = _message_tiers(_error(500), _error(503), _ok())
+    _open_circuit(tiers[2])
+
+    (response,) = _post_messages(tiers)
+
+    assert response.status_code == 503
+
+
+_EXCEPTIONS = {
+    "connect_error": (httpx.ConnectError("refused"), 502, "refused"),
+    "remote_protocol": (httpx.RemoteProtocolError("x"), 500, "RemoteProtocolError"),
+    "unexpected": (RuntimeError("x"), 500, "RuntimeError"),
+    "token_error": (TokenAcquireError("expired"), 503, "expired"),
+}
+
+
+@pytest.mark.parametrize(
+    ("exc", "status", "text"), _EXCEPTIONS.values(), ids=_EXCEPTIONS
+)
+def test_message_exception_is_raised_when_later_tiers_are_open(exc, status, text):
+    tiers = _message_tiers(_ok(), _ok())
+    tiers[0].vendor.send_message.side_effect = exc
+    _open_circuit(tiers[1])
+
+    (response,) = _post_messages(tiers)
+
+    assert response.status_code == status
+    assert text in response.json()["error"]["message"]
+
+
+@pytest.mark.parametrize(
+    ("exc", "status", "text"), _EXCEPTIONS.values(), ids=_EXCEPTIONS
+)
+def test_stream_exception_is_raised_when_later_tiers_are_open(exc, status, text):
+    tiers, calls = _two_stream_tiers(exc, emit_first=False)
+    _open_circuit(tiers[1])
+
+    body = _post_stream(tiers)
+
+    assert calls == ["first"]
+    assert "event: error" in body
+    assert text in body
+
+
+def test_no_tier_tried_still_reports_no_available_vendor():
+    tiers = _message_tiers(_ok(), _ok())
+    _open_circuit(tiers[0])
+    _open_circuit(tiers[1])
+
+    (response,) = _post_messages(tiers)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["type"] == "invalid_request_error"
 
 
 # ── 错误处理测试 ─────────────────────────────────────────

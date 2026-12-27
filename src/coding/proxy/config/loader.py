@@ -124,10 +124,16 @@ def _get_default_config_path() -> Path | None:
 
 
 def read_user_raw(path: Path) -> dict:
-    """读取用户 YAML 原始字典（文件为空时返回 ``{}``）."""
+    """读取用户 YAML 原始字典（文件为空时返回 ``{}``）.
+
+    顶层字段留空（``pricing:``）当作没写。``tiers:`` 例外：留空表示按 vendors
+    的顺序。``load_config`` 与旧 YAML 导入都从这里读，两边一致。
+    """
     with open(path) as f:
-        data = yaml.safe_load(f)
-    return data or {}
+        data = yaml.safe_load(f) or {}
+    if not isinstance(data, dict):
+        return data
+    return {k: v for k, v in data.items() if v is not None or k == "tiers"}
 
 
 def _log_merge_diagnostics(defaults: dict, user_raw: dict, merged: dict) -> None:

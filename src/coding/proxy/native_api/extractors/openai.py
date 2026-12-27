@@ -3,7 +3,7 @@
 覆盖 chat / completion / responses / embeddings / audio / image / moderation 等端点。
 字段映射规范：
 
-- ``usage.prompt_tokens`` / ``input_tokens``           → ``input_tokens``
+- ``usage.prompt_tokens`` / ``input_tokens``           → ``input_tokens``（总数含缓存，记账时减掉缓存命中数）
 - ``usage.completion_tokens`` / ``output_tokens``      → ``output_tokens``
 - ``usage.prompt_tokens_details.cached_tokens``        → ``cache_read_tokens``
 - ``usage.completion_tokens_details.reasoning_tokens`` → ``extra_usage.reasoning_tokens``
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...model.vendor import uncached_input_tokens
 from ..usage_registry import ExtractionResult, register_extractor
 
 
@@ -54,6 +55,9 @@ def _extract_chat_like(body: dict[str, Any]) -> ExtractionResult:
         audio_in = int(pdetails.get("audio_tokens") or 0)
         if audio_in > 0:
             result.extra_usage["audio_input_tokens"] = audio_in
+    result.input_tokens = uncached_input_tokens(
+        result.input_tokens, result.cache_read_tokens
+    )
 
     # completion_tokens_details — reasoning / audio / prediction
     cdetails = usage.get("completion_tokens_details")
@@ -121,6 +125,9 @@ def _responses(
             result.source_field_map["cache_read_tokens"] = (
                 "input_tokens_details.cached_tokens"
             )
+    result.input_tokens = uncached_input_tokens(
+        result.input_tokens, result.cache_read_tokens
+    )
 
     odetails = usage.get("output_tokens_details")
     if isinstance(odetails, dict):

@@ -8,6 +8,8 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
+from ..model.vendor import uncached_input_tokens
+
 logger = logging.getLogger(__name__)
 
 _DIRECT_EVENTS = {
@@ -34,7 +36,8 @@ class _OpenAICompatState:
         self.message_id = f"msg_{uuid.uuid4().hex[:24]}"
         self.started = False
         self.stopped = False
-        self.input_tokens = 0
+        self.prompt_tokens = 0  # OpenAI 口径：含缓存
+        self.input_tokens = 0  # Anthropic 口径：不含缓存
         self.output_tokens = 0
         self.cache_creation_tokens = 0
         self.cache_read_tokens = 0
@@ -62,7 +65,11 @@ class _OpenAICompatState:
                         "content": [],
                         "model": self.model,
                         "usage": {
-                            "input_tokens": self.input_tokens,
+                            # 缓存数未知时不报输入：总数报出去就扣不回来了
+                            # （之后的净值若为 0，记账端会忽略）
+                            "input_tokens": self.input_tokens
+                            if self.cache_read_tokens > 0
+                            else 0,
                             "output_tokens": 0,
                             **(
                                 {
@@ -123,7 +130,7 @@ class _OpenAICompatState:
     def update_usage(self, usage: dict[str, Any]) -> None:
         """从 OpenAI usage 字典更新 token 计数."""
         if "prompt_tokens" in usage:
-            self.input_tokens = usage.get("prompt_tokens", self.input_tokens)
+            self.prompt_tokens = usage.get("prompt_tokens") or self.prompt_tokens
             self.usage_updated = True
         if "completion_tokens" in usage:
             self.output_tokens = usage.get("completion_tokens", self.output_tokens)
@@ -136,6 +143,10 @@ class _OpenAICompatState:
         if cct > 0:
             self.cache_creation_tokens = cct
             self.usage_updated = True
+        if self.prompt_tokens:
+            self.input_tokens = uncached_input_tokens(
+                self.prompt_tokens, self.cache_read_tokens
+            )
 
     # ── 内容块生命周期 ──────────────────────────────────────
 
@@ -423,8 +434,9 @@ def _normalize_openai_chunk(
     """
     chunks: list[bytes] = []
 
-    # 1. Token 用量更新（委托给 State）
-    state.update_usage(data.get("usage", {}))
+    # 1. Token 用量更新（委托给 State）；中间帧可能带 "usage": null
+    if isinstance(usage := data.get("usage"), dict):
+        state.update_usage(usage)
 
     choices = data.get("choices", [])
     if not choices:
