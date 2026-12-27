@@ -19,6 +19,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from ..model.vendor import uncached_input_tokens
 from ..passthrough_kernel import ExtractionResult
 from ..routing.usage_parser import (
     build_usage_evidence_records,
@@ -141,6 +142,17 @@ def _scan_usage_like(body: dict[str, Any], *, provider: str = "") -> ExtractionR
             "cache_creation_tokens": _first_key(block, _CACHE_CREATION_ALIASES),
             "cache_read_tokens": _first_key(block, _CACHE_READ_ALIASES),
         }
+        # OpenAI / Gemini 的写法里输入总数含缓存，Anthropic 的不含
+        if result.source_field_map["input_tokens"] in (
+            "prompt_tokens",
+            "promptTokenCount",
+        ) or result.source_field_map["cache_read_tokens"] in (
+            "cached_tokens",
+            "cachedContentTokenCount",
+        ):
+            result.input_tokens = uncached_input_tokens(
+                result.input_tokens, result.cache_read_tokens
+            )
         # 非规范 int 字段 → extra_usage
         canonical = set(
             _INPUT_ALIASES

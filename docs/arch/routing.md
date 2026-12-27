@@ -92,6 +92,8 @@ class VendorTier:
 | `record(vendor, ..., evidence_records)`                                  | 持久化用量到 TokenLogger + evidence 记录（Copilot 专用） |
 | `build_nonstream_evidence_records(...)`                                  | 构建非流式证据记录                                       |
 
+**输入 token 口径**：落账的 `input_tokens` 不含缓存命中部分，缓存单列在 `cache_read_tokens`。Anthropic 的 `input_tokens` 本就如此；OpenAI（`prompt_tokens`、`input_tokens`）与 Gemini（`promptTokenCount`）的输入总数含缓存，各抽取路径统一经 [`uncached_input_tokens`](../../src/coding/proxy/model/vendor.py) 扣减（不小于 0），证据表里的原始用量保持上游原样。
+
 ---
 
 ## 5. RouteSessionManager

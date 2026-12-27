@@ -206,7 +206,7 @@ def test_extract_v1internal_usage_wrapped() -> None:
         "traceId": "trace-1",
     }
     r = extract_v1internal_usage(body)
-    assert r.input_tokens == 11
+    assert r.input_tokens == 8
     assert r.output_tokens == 7
     assert r.cache_read_tokens == 3
     assert r.request_id == "resp-1"

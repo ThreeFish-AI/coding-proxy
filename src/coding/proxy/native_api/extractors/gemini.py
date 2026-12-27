@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...model.vendor import uncached_input_tokens
 from ..usage_registry import ExtractionResult, register_extractor
 
 
@@ -37,9 +38,11 @@ def _from_usage_metadata(body: dict[str, Any]) -> ExtractionResult:
         return result
 
     result.raw_usage = dict(um)
-    result.input_tokens = int(um.get("promptTokenCount") or 0)
     result.output_tokens = int(um.get("candidatesTokenCount") or 0)
     result.cache_read_tokens = int(um.get("cachedContentTokenCount") or 0)
+    result.input_tokens = uncached_input_tokens(
+        um.get("promptTokenCount"), result.cache_read_tokens
+    )
     result.source_field_map = {
         "input_tokens": "promptTokenCount" if "promptTokenCount" in um else "",
         "output_tokens": "candidatesTokenCount" if "candidatesTokenCount" in um else "",

@@ -157,7 +157,7 @@ def test_openai_final_chunk_with_cache_tokens():
         ),
         usage,
     )
-    assert usage["input_tokens"] == 120
+    assert usage["input_tokens"] == 80
     assert usage["output_tokens"] == 30
     assert usage["cache_read_tokens"] == 40
     assert usage["cache_creation_tokens"] == 10
@@ -352,7 +352,7 @@ def test_parse_usage_from_chunk_openai_details_fields() -> None:
         b'"completion_tokens_details": {"reasoning_tokens": 5}}}\n\n'
     )
     parse_usage_from_chunk(chunk, usage)
-    assert usage["input_tokens"] == 17
+    assert usage["input_tokens"] == 14
     assert usage["output_tokens"] == 23
     assert usage["cache_read_tokens"] == 3
     assert usage["extra_usage"]["reasoning_tokens"] == 5

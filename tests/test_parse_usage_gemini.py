@@ -48,7 +48,7 @@ def test_gemini_usage_metadata_with_cached_content():
         ),
         usage,
     )
-    assert usage["input_tokens"] == 200
+    assert usage["input_tokens"] == 50
     assert usage["output_tokens"] == 50
     assert usage["cache_read_tokens"] == 150
 
@@ -119,7 +119,7 @@ def test_gemini_usage_evidence_records_built():
     assert gemini_record is not None
     assert gemini_record["vendor"] == "gemini"
     assert gemini_record["model_served"] == "gemini-2.0-flash"
-    assert gemini_record["parsed_input_tokens"] == 100
+    assert gemini_record["parsed_input_tokens"] == 50
     assert gemini_record["parsed_output_tokens"] == 30
     assert gemini_record["parsed_cache_read_tokens"] == 50
     assert gemini_record["cache_signal_present"] is True

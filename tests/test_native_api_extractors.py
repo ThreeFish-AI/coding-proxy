@@ -41,7 +41,7 @@ def test_openai_chat_full_usage() -> None:
         },
     }
     r = extract_usage("openai", "chat", body, 200)
-    assert r.input_tokens == 100
+    assert r.input_tokens == 60
     assert r.output_tokens == 200
     assert r.cache_read_tokens == 40
     assert r.extra_usage["audio_input_tokens"] == 10
@@ -94,7 +94,7 @@ def test_openai_responses_reasoning() -> None:
         },
     }
     r = extract_usage("openai", "responses", body, 200)
-    assert r.input_tokens == 50
+    assert r.input_tokens == 30
     assert r.output_tokens == 200
     assert r.cache_read_tokens == 20
     assert r.extra_usage["reasoning_tokens"] == 150
@@ -180,7 +180,7 @@ def test_gemini_generate_content_full() -> None:
         },
     }
     r = extract_usage("gemini", "generate_content", body, 200)
-    assert r.input_tokens == 10
+    assert r.input_tokens == 5
     assert r.output_tokens == 20
     assert r.cache_read_tokens == 5
     assert r.extra_usage["thoughts_tokens"] == 100

@@ -105,6 +105,11 @@ class UsageInfo:
     request_id: str = ""
 
 
+def uncached_input_tokens(total: int | None, cached: int | None) -> int:
+    """OpenAI / Gemini 口径的输入总数含缓存命中部分，记账的输入要扣掉它."""
+    return max(int(total or 0) - int(cached or 0), 0)
+
+
 class CapabilityLossReason(Enum):
     """请求语义与供应商能力不匹配的原因."""
 
