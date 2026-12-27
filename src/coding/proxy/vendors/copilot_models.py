@@ -1,6 +1,6 @@
 """Copilot 模型解析纯函数、诊断数据类与模型目录管理策略.
 
-包含从 ``copilot_urls.py`` 合并的 URL 常量与解析函数。
+同时承载 Copilot 的 URL 常量与解析函数。
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ import httpx
 
 # ── Copilot URL / 版本常量（SSOT: model/constants.py）──────
 from ..model.constants import (  # noqa: F401
-    _COPILOT_VERSION,
     _EDITOR_PLUGIN_VERSION,
     _EDITOR_VERSION,
     _GITHUB_API_VERSION,
@@ -438,10 +437,3 @@ def extract_available_models(payload: dict[str, Any] | list[Any] | None) -> list
         for item in models
         if isinstance(item, dict) and isinstance(item.get("id"), str) and item.get("id")
     ]
-
-
-# 向后兼容别名（旧名称带下划线前缀）
-_copilot_model_family = copilot_model_family
-_copilot_model_major = copilot_model_major
-_copilot_model_version_rank = copilot_model_version_rank
-_select_copilot_model = select_copilot_model

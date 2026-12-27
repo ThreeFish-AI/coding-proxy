@@ -115,9 +115,6 @@ class BaseTokenManager(ABC):
             )
         )
 
-    def clear_diagnostics(self) -> None:
-        self._clear_error()
-
     def _record_error(self, exc: TokenAcquireError) -> None:
         self._diagnostics = TokenManagerDiagnostics(
             last_error=str(exc),

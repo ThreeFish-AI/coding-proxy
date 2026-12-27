@@ -30,7 +30,6 @@ from .resiliency import (  # noqa: F401
 )
 from .routing import (  # noqa: F401
     _ANTIGRAVITY_FIELDS,
-    _BACKEND_EXCLUSIVE_FIELDS,  # 向后兼容别名
     _COPILOT_FIELDS,
     _NATIVE_ANTHROPIC_FIELDS,
     _VENDOR_EXCLUSIVE_FIELDS,
@@ -351,7 +350,6 @@ __all__ = [
     "_ZHIPU_FIELDS",
     "_NATIVE_ANTHROPIC_FIELDS",
     "_VENDOR_EXCLUSIVE_FIELDS",
-    "_BACKEND_EXCLUSIVE_FIELDS",
     # auth
     "AuthConfig",
     # new native anthropic vendor configs

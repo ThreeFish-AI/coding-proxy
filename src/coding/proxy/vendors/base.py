@@ -292,8 +292,8 @@ class BaseVendor(ABC):
     def _mark_activity(self, status_code: int) -> None:
         """上游成功抵达即打活动点（订阅状态按需探测依据，见 routing.subscription_signals）.
 
-        延迟导入：本模块不得在顶部引 routing 包（routing/__init__ 会反向导入
-        vendors.base 成环）。
+        延迟导入：本模块不得在顶部引 routing 包（routing 下的 tier、executor
+        等模块在顶部导入 vendors.base，会成环）。
         """
         if status_code < 400:
             from ..routing.subscription_signals import mark_vendor_active
