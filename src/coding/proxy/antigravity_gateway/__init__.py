@@ -20,9 +20,3 @@ Antigravity）、上游（Antigravity 服务端）均不同，公共机制经
 - :mod:`.handler`   — ``AntigravityGatewayHandler`` 透传核心
 - :mod:`.routes`    — ``register_antigravity_gateway_routes`` FastAPI 集成
 """
-
-from __future__ import annotations
-
-from .config import AntigravityGatewayConfig
-
-__all__ = ["AntigravityGatewayConfig"]

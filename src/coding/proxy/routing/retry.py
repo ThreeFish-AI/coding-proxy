@@ -16,8 +16,6 @@ import logging
 import random
 from dataclasses import dataclass
 
-import httpx
-
 logger = logging.getLogger(__name__)
 
 
@@ -38,33 +36,6 @@ class RetryConfig:
     @property
     def max_attempts(self) -> int:
         return self.max_retries + 1
-
-
-def is_retryable_error(exc: Exception) -> bool:
-    """判断异常是否值得重试.
-
-    可重试:
-    - httpx.TimeoutException（瞬态超时）
-    - httpx.ConnectError（网络连接失败）
-    - httpx.HTTPStatusError with 5xx（服务端瞬时错误）
-
-    不可重试:
-    - httpx.HTTPStatusError with 4xx（客户端错误）
-    - TokenAcquireError（认证层错误）
-    - 其他异常
-    """
-    if isinstance(exc, httpx.TimeoutException):
-        return True
-    if isinstance(exc, httpx.ConnectError):
-        return True
-    if isinstance(exc, httpx.HTTPStatusError):
-        return exc.response.status_code >= 500
-    return False
-
-
-def is_retryable_status(status_code: int) -> bool:
-    """判断 HTTP 状态码是否值得重试（5xx）."""
-    return status_code >= 500
 
 
 def calculate_delay(attempt: int, cfg: RetryConfig) -> float:

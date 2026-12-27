@@ -293,7 +293,6 @@ classDiagram
         -circuit_breaker : CircuitBreaker | None
         -quota_guard : QuotaGuard | None
         -weekly_quota_guard : QuotaGuard | None
-        -retry_config : RetryConfig | None
         -_rate_limit_deadline : float
         --
         +name : str
@@ -529,16 +528,6 @@ graph LR
 $$
 \text{delay} = \text{random}\left(0,\; \min\left(\text{initial\_delay} \times \text{backoff}^{\text{attempt}},\; \text{max\_delay}\right)\right)
 $$
-
-**可重试异常判定**（`is_retryable_error()`）：
-
-| 异常类型                      | 可重试 | 原因                       |
-| ----------------------------- | ------ | -------------------------- |
-| `httpx.TimeoutException`      | OK     | 瞬态超时                   |
-| `httpx.ConnectError`          | OK     | 网络连接失败               |
-| `httpx.HTTPStatusError` (5xx) | OK     | 服务端瞬时错误             |
-| `httpx.HTTPStatusError` (4xx) | NO     | 客户端错误（不应重试）     |
-| `TokenAcquireError`           | NO     | 认证层错误（应触发重认证） |
 
 > **参数默认值**：参见 [配置参考 -- RetryConfig](./config-reference.md#elastic-params)
 

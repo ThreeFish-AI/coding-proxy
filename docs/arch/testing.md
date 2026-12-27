@@ -45,7 +45,7 @@
 | `test_router_executor.py`  | _RouteExecutor 门控逻辑、能力匹配、兼容性决策、语义拒绝；UsageRecorder 用量构建 / 定价日志 / evidence 记录 |
 | `test_error_classifier.py` | 请求能力画像提取、语义拒绝判定、错误 payload 解析                      |
 | `test_rate_limit.py`       | Rate limit header 解析、deadline 计算、cap error 检测                  |
-| `test_retry.py`            | RetryConfig 参数、delay 计算、可重试异常判定                           |
+| `test_retry.py`            | RetryConfig 参数、delay 计算                                           |
 
 ### 2.3 配置（config）
 

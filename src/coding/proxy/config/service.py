@@ -134,7 +134,6 @@ class ConfigStoreMissing(RuntimeError):
 class ChangeResult:
     revisions: dict[str, int]
     config: ProxyConfig
-    reset_runtime_note: list[str] = field(default_factory=list)
     cleared_secrets: list[str] = field(default_factory=list)
     changed_sections: list[str] = field(default_factory=list)
     # 移除 vendor 覆盖后保持为空、未回落到包内默认 ``${VAR}`` 的密钥路径

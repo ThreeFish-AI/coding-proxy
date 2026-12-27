@@ -33,13 +33,6 @@ class Currency(StrEnum):
         return cls.USD
 
 
-# 模块级常量：币种 → 符号映射（供外部查询使用）
-_CURRENCY_SYMBOL_MAP: dict[Currency, str] = {
-    Currency.USD: "$",
-    Currency.CNY: "\u00a5",
-}
-
-
 @dataclass(frozen=True)
 class CostValue:
     """带币种标注的费用值（Value Object，不可变）.
