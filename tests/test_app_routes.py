@@ -6,6 +6,7 @@ import logging
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from coding.proxy import clock
@@ -1672,3 +1673,60 @@ def test_dashboard_marks_vendor_only_binding_on_default_option():
         html = client.get("/dashboard").text
         assert "var vendorOnly" in html
         assert "Default (vendor: ' + vendorOnly + ')'" in html
+
+
+# ── 管理接口：请求体或字段形状不对回 400 ─────────────────────
+
+_VALID_BODIES = {
+    "/api/concurrency": {"tier": "zhipu", "model": "glm-5.1", "limit": 3},
+    "/api/session-vendor": {"session_key": "s1", "vendors": ["zhipu"]},
+    "/api/tier-order": {"vendors": ["zhipu"]},
+}
+
+_BAD_FIELDS = {
+    "/api/concurrency": {
+        "tier": [None, [], {}, ["zhipu"]],
+        "model": [None, ["x"], {"a": 1}, 5],
+        "limit": [None, "3", 1.5, 0, 21, True],
+    },
+    "/api/session-vendor": {"session_key": [None, 1, [], {}, True, ["x"], "  "]},
+}
+
+
+def _put(path: str, **kwargs):
+    config = ProxyConfig.model_validate(
+        {"vendors": [{"vendor": "zhipu", "enabled": True, "api_key": "fake"}]}
+    )
+    with TestClient(create_app(config), raise_server_exceptions=False) as client:
+        return client.put(path, **kwargs)
+
+
+def _assert_json_400(response) -> None:
+    assert response.status_code == 400, response.text
+    assert "error" in response.json()
+
+
+@pytest.mark.parametrize("path", _VALID_BODIES)
+def test_management_put_accepts_a_well_formed_body(path):
+    assert _put(path, json=_VALID_BODIES[path]).status_code == 200
+
+
+@pytest.mark.parametrize("path", _VALID_BODIES)
+@pytest.mark.parametrize("raw", [b"[]", b"null", b'"x"', b"1", b"{bad", b""])
+def test_management_put_rejects_a_non_object_body(path, raw):
+    headers = {"content-type": "application/json"}
+
+    _assert_json_400(_put(path, content=raw, headers=headers))
+
+
+@pytest.mark.parametrize(
+    ("path", "field", "value"),
+    [
+        (path, field, value)
+        for path, fields in _BAD_FIELDS.items()
+        for field, values in fields.items()
+        for value in values
+    ],
+)
+def test_management_put_rejects_a_wrong_field(path, field, value):
+    _assert_json_400(_put(path, json={**_VALID_BODIES[path], field: value}))

@@ -344,7 +344,7 @@ curl -X PUT http://127.0.0.1:3392/api/concurrency \
 # {"ok": true, "tier": "zhipu", "model": "glm-5.4", "limit": 7, "persisted": true, "vendors_revision": 5}
 ```
 
-`limit` 为 1~20 的整数；monitor 模式（未配置 concurrency）的 vendor 返回 422。
+`limit` 为 1~20 的整数；请求体或字段形状不对返回 400；monitor 模式（未配置 concurrency）的 vendor 返回 422。
 
 ### 6.3 Session-Vendor 绑定
 

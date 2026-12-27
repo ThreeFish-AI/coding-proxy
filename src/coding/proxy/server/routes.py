@@ -11,6 +11,7 @@ import httpx
 from fastapi import Request, Response
 from fastapi.responses import RedirectResponse, StreamingResponse
 
+from ..config.vendors import is_valid_concurrency
 from ..vendors.base import NoCompatibleVendorError
 
 # 向后兼容别名
@@ -271,16 +272,23 @@ def register_concurrency_route(app: Any, router: Any) -> None:
             return json_error_response(
                 400, error_type="invalid_request_error", message="body must be JSON"
             )
+        if not isinstance(body, dict):
+            return json_error_response(
+                400,
+                error_type="invalid_request_error",
+                message="body must be a JSON object",
+            )
         tier_name = body.get("tier")
         model = body.get("model")
         limit = body.get("limit")
-        if not tier_name or not model or limit is None:
+        names = (tier_name, model)
+        if limit is None or not all(isinstance(n, str) and n for n in names):
             return json_error_response(
                 400,
                 error_type="invalid_request_error",
                 message="requires tier, model, limit",
             )
-        if not isinstance(limit, int) or limit < 1 or limit > 20:
+        if not is_valid_concurrency(limit):
             return json_error_response(
                 400,
                 error_type="invalid_request_error",
@@ -571,7 +579,8 @@ def register_session_vendor_routes(app: Any, router: Any) -> None:
                 error_type="invalid_request_error",
                 message="body must be a JSON object",
             )
-        session_key = body.get("session_key", "").strip()
+        session_key = body.get("session_key")
+        session_key = session_key.strip() if isinstance(session_key, str) else ""
         vendors = body.get("vendors")
         model = body.get("model")
         if not session_key:
