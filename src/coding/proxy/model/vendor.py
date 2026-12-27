@@ -105,6 +105,23 @@ class UsageInfo:
     cache_read_tokens: int = 0
     request_id: str = ""
 
+    def __post_init__(self) -> None:
+        # 上游可能把某一类用量写成 null，记账和算费用都按 0
+        self.input_tokens = self.input_tokens or 0
+        self.output_tokens = self.output_tokens or 0
+        self.cache_creation_tokens = self.cache_creation_tokens or 0
+        self.cache_read_tokens = self.cache_read_tokens or 0
+
+    @property
+    def total_tokens(self) -> int:
+        """四类 token 之和（配额窗口按它累计）."""
+        return (
+            self.input_tokens
+            + self.output_tokens
+            + self.cache_creation_tokens
+            + self.cache_read_tokens
+        )
+
 
 def uncached_input_tokens(total: int | None, cached: int | None) -> int:
     """OpenAI / Gemini 口径的输入总数含缓存命中部分，记账的输入要扣掉它."""

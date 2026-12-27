@@ -1129,12 +1129,7 @@ class _RouteExecutor:
                         tier.name,
                         usage,
                     )
-                tier.record_success(
-                    info.input_tokens
-                    + info.output_tokens
-                    + info.cache_creation_tokens
-                    + info.cache_read_tokens
-                )
+                tier.record_success(info.total_tokens)
                 duration = int((time.monotonic() - start) * 1000)
                 model = tier_body.get("model", "unknown")
                 model_served = usage.get("model_served") or tier.vendor.map_model(model)
@@ -1324,6 +1319,7 @@ class _RouteExecutor:
                     resp = await tier.vendor.send_message(body_for_tier, headers)
 
                 if resp.status_code < 400:
+                    tier.record_success(resp.usage.total_tokens)
                     duration = int((time.monotonic() - start) * 1000)
                     model = tier_body.get("model", "unknown")
                     model_served = resp.model_served or tier.vendor.map_model(model)

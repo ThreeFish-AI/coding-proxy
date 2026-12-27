@@ -22,7 +22,9 @@ from coding.proxy.compat.canonical import (
     CompatibilityStatus,
     build_canonical_request,
 )
+from coding.proxy.config.routing import ModelPricingEntry
 from coding.proxy.config.session_policy import TitleVendorBinding
+from coding.proxy.pricing import PricingTable
 from coding.proxy.routing.circuit_breaker import CircuitBreaker
 from coding.proxy.routing.executor import (
     _VENDOR_PROTOCOL_LABEL_MAP,
@@ -36,6 +38,7 @@ from coding.proxy.routing.executor import (
     _log_vendor_response_error,
     _RouteExecutor,
 )
+from coding.proxy.routing.quota_guard import QuotaGuard
 from coding.proxy.routing.router import RequestRouter
 from coding.proxy.routing.session_manager import RouteSessionManager
 from coding.proxy.routing.session_policy import SessionPolicyResolver
@@ -704,6 +707,115 @@ def test_stream_rejection_without_readable_message_tries_next_tier(content):
     assert calls == ["first", "second"]
     assert "event: error" not in body
     assert tiers[0].circuit_breaker.get_info()["failure_count"] == 0
+
+
+# ── 非流式成功要记成功 ──────────────────────────────────────
+
+
+def _message_tiers(*sends, **tier_kwargs) -> list[VendorTier]:
+    """按顺序建层级，每层的 send_message 走给定的回应（列表则逐次取）。"""
+    tiers = []
+    for index, send in enumerate(sends):
+        vendor = _mock_vendor(f"v{index}")
+        vendor.send_message = AsyncMock(
+            **(
+                {"side_effect": send}
+                if isinstance(send, list)
+                else {"return_value": send}
+            )
+        )
+        vendor.should_trigger_failover.side_effect = lambda status, body: status >= 500
+        tiers.append(
+            _make_tier(
+                vendor,
+                circuit_breaker=CircuitBreaker(failure_threshold=3),
+                **tier_kwargs,
+            )
+        )
+    return tiers
+
+
+def _post_messages(tiers: list[VendorTier], times: int = 1) -> list:
+    app = FastAPI()
+    register_core_routes(app, RequestRouter(tiers))
+    body = {"model": "claude-opus-4-6", "messages": []}
+    with TestClient(app) as client:
+        return [client.post("/v1/messages", json=body) for _ in range(times)]
+
+
+def _ok(raw: bytes = b'{"ok":1}', **usage) -> VendorResponse:
+    return VendorResponse(status_code=200, raw_body=raw, usage=UsageInfo(**usage))
+
+
+def _error(status: int) -> VendorResponse:
+    return VendorResponse(
+        status_code=status,
+        raw_body=b'{"error":{"type":"api_error","message":"boom"}}',
+        error_type="api_error",
+        error_message="boom",
+    )
+
+
+def test_message_success_resets_failure_count():
+    tiers = _message_tiers([_error(500), _ok()] * 4, _ok())
+
+    _post_messages(tiers, times=8)
+
+    assert tiers[0].vendor.send_message.await_count == 8
+    assert tiers[0].circuit_breaker.get_info()["state"] == "closed"
+
+
+def test_message_success_feeds_quota_windows():
+    usage = _ok(
+        input_tokens=3,
+        output_tokens=5,
+        cache_creation_tokens=7,
+        cache_read_tokens=11,
+    )
+    guards = {
+        name: QuotaGuard(enabled=True, token_budget=10**6)
+        for name in ("quota_guard", "weekly_quota_guard")
+    }
+    tiers = _message_tiers(usage, **guards)
+
+    _post_messages(tiers)
+
+    assert [g.get_info()["window_usage_tokens"] for g in guards.values()] == [26, 26]
+
+
+def test_message_success_with_null_usage_is_returned_as_is():
+    partial = _ok(
+        b'{"mine":1}',
+        input_tokens=3,
+        output_tokens=None,
+        cache_creation_tokens=None,
+        cache_read_tokens=None,
+    )
+    guard = QuotaGuard(enabled=True, token_budget=10**6)
+    tiers = _message_tiers(partial, _ok(), quota_guard=guard)
+    # 带单价表跑：和真实应用一样要算费用
+    price = ModelPricingEntry(vendor="v0", model="v0-model", input_cost_per_mtok=1)
+    router = RequestRouter(tiers)
+    router.set_pricing_table(PricingTable([price]))
+    app = FastAPI()
+    register_core_routes(app, router)
+
+    with TestClient(app) as client:
+        response = client.post("/v1/messages", json={"model": "m", "messages": []})
+
+    assert response.content == b'{"mine":1}'
+    assert tiers[1].vendor.send_message.await_count == 0
+    assert tiers[0].circuit_breaker.get_info()["failure_count"] == 0
+    assert guard.get_info()["window_usage_tokens"] == 3
+
+
+def test_message_error_response_is_not_a_success():
+    tiers = _message_tiers(_error(404))
+    tiers[0].record_failure()
+
+    _post_messages(tiers)
+
+    assert tiers[0].circuit_breaker.get_info()["failure_count"] == 1
 
 
 # ── 错误处理测试 ─────────────────────────────────────────
