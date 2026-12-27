@@ -42,10 +42,12 @@ def register_extractor(provider: str, operation: str):
 
         @register_extractor("openai", "chat")
         def _chat_extractor(body, status, headers):
-            usage = body.get("usage", {})
+            usage = body.get("usage") or {}
+            cached = prompt_cached_tokens(usage)
             return ExtractionResult(
-                input_tokens=int(usage.get("prompt_tokens", 0) or 0),
+                input_tokens=uncached_input_tokens(usage.get("prompt_tokens"), cached),
                 output_tokens=int(usage.get("completion_tokens", 0) or 0),
+                cache_read_tokens=cached,
                 ...
             )
     """

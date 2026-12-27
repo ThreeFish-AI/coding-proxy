@@ -3,7 +3,7 @@
 覆盖 chat / completion / responses / embeddings / audio / image / moderation 等端点。
 字段映射规范：
 
-- ``usage.prompt_tokens`` / ``input_tokens``           → ``input_tokens``
+- ``usage.prompt_tokens`` / ``input_tokens``           → ``input_tokens``（总数含缓存，记账时减掉缓存命中数）
 - ``usage.completion_tokens`` / ``output_tokens``      → ``output_tokens``
 - ``usage.prompt_tokens_details.cached_tokens``        → ``cache_read_tokens``
 - ``usage.completion_tokens_details.reasoning_tokens`` → ``extra_usage.reasoning_tokens``

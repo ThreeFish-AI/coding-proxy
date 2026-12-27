@@ -2,7 +2,7 @@
 
 字段映射规范：
 
-- ``usageMetadata.promptTokenCount``        → ``input_tokens``
+- ``usageMetadata.promptTokenCount``        → ``input_tokens``（减去 ``cachedContentTokenCount``）
 - ``usageMetadata.candidatesTokenCount``    → ``output_tokens``
 - ``usageMetadata.cachedContentTokenCount`` → ``cache_read_tokens``
 - ``usageMetadata.thoughtsTokenCount``      → ``extra_usage.thoughts_tokens``
