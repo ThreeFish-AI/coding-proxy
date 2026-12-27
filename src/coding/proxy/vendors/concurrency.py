@@ -249,7 +249,4 @@ class ModelConcurrencyController:
         return snapshot
 
 
-# 向后兼容别名
-ModelConcurrencyLimiter = ModelConcurrencyController
-
-__all__ = ["ModelConcurrencyController", "ModelConcurrencyLimiter"]
+__all__ = ["ModelConcurrencyController"]

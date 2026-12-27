@@ -41,11 +41,8 @@ class VendorTier:
     circuit_breaker: CircuitBreaker | None = None
     quota_guard: QuotaGuard | None = None
     weekly_quota_guard: QuotaGuard | None = None
-    retry_config: RetryConfig | None = None
     _rate_limit_deadline: float = 0.0
 ```
-
-**向后兼容别名**：`BackendTier = VendorTier`（deprecated）
 
 **关键方法**：
 
@@ -140,8 +137,6 @@ class VendorTier:
 | 函数/类                         | 说明                                                                                |
 | ------------------------------- | ----------------------------------------------------------------------------------- |
 | `RetryConfig`                   | 数据类：max_retries / initial_delay_ms / max_delay_ms / backoff_multiplier / jitter |
-| `is_retryable_error(exc)`       | 判断异常是否值得重试                                                                |
-| `is_retryable_status(code)`     | 判断状态码是否值得重试（5xx）                                                       |
 | `calculate_delay(attempt, cfg)` | 计算第 N 次重试延迟（含 Full Jitter）                                               |
 
 > **参数默认值**：参见 [配置参考 -- RetryConfig](./config-reference.md#elastic-params)

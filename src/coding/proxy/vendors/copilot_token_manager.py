@@ -11,12 +11,12 @@ from typing import Any
 
 import httpx
 
-from .copilot_models import CopilotExchangeDiagnostics
-from .copilot_urls import (
+from .copilot_models import (
     _EDITOR_PLUGIN_VERSION,
     _EDITOR_VERSION,
     _GITHUB_API_VERSION,
     _USER_AGENT,
+    CopilotExchangeDiagnostics,
 )
 from .token_manager import BaseTokenManager, TokenAcquireError, TokenErrorKind
 

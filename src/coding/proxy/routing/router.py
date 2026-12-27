@@ -17,15 +17,12 @@ if TYPE_CHECKING:
     from ..config.session_policy import TitleVendorBinding
     from ..pricing import PricingTable
 
+from ..compat.session_store import CompatSessionStore
+from ..logging.db import TokenLogger
 from .executor import _RouteExecutor
 from .session_manager import RouteSessionManager
 from .session_policy import SessionPolicyResolver
 from .tier import VendorTier
-
-# 向后兼容别名
-BackendTier = VendorTier
-from ..compat.session_store import CompatSessionStore
-from ..logging.db import TokenLogger
 from .usage_recorder import UsageRecorder
 
 

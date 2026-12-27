@@ -335,7 +335,6 @@ class VendorConfig(BaseModel):
 
 TierConfig = VendorConfig
 BackendType = VendorType
-_BACKEND_EXCLUSIVE_FIELDS = _VENDOR_EXCLUSIVE_FIELDS
 
 __all__ = [
     "VendorType",
@@ -349,5 +348,4 @@ __all__ = [
     "_ZHIPU_FIELDS",
     "_NATIVE_ANTHROPIC_FIELDS",
     "_VENDOR_EXCLUSIVE_FIELDS",
-    "_BACKEND_EXCLUSIVE_FIELDS",
 ]

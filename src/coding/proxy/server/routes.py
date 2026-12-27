@@ -13,9 +13,6 @@ from fastapi.responses import RedirectResponse, StreamingResponse
 
 from ..config.vendors import is_valid_concurrency
 from ..vendors.base import NoCompatibleVendorError
-
-# 向后兼容别名
-NoCompatibleBackendError = NoCompatibleVendorError  # noqa: F401  (deprecated)
 from ..vendors.token_manager import TokenAcquireError
 from .config_routes import in_flight
 from .responses import (

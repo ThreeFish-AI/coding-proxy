@@ -15,11 +15,11 @@ from coding.proxy.vendors.base import CapabilityLossReason, RequestCapabilities
 from coding.proxy.vendors.copilot import (
     CopilotTokenManager,
     CopilotVendor,
-    _select_copilot_model,
     build_copilot_candidate_base_urls,
     normalize_copilot_requested_model,
     resolve_copilot_base_url,
 )
+from coding.proxy.vendors.copilot_models import select_copilot_model
 from coding.proxy.vendors.token_manager import TokenAcquireError, TokenErrorKind
 
 
@@ -337,7 +337,7 @@ def test_normalize_copilot_requested_model():
 
 
 def test_select_copilot_model_prefers_same_family_highest_version():
-    selected, reason = _select_copilot_model(
+    selected, reason = select_copilot_model(
         "claude-sonnet-4-20250514",
         ["claude-sonnet-4.5", "claude-sonnet-4.6", "claude-opus-4.6"],
     )
@@ -346,7 +346,7 @@ def test_select_copilot_model_prefers_same_family_highest_version():
 
 
 def test_select_copilot_model_does_not_cross_family():
-    selected, reason = _select_copilot_model(
+    selected, reason = select_copilot_model(
         "claude-sonnet-4-20250514",
         ["claude-opus-4.6"],
     )

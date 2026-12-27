@@ -86,16 +86,6 @@ class ExtractionResult:
     source_field_map: dict[str, str] = field(default_factory=dict)
     evidence_kind: str = ""
 
-    def has_tokens(self) -> bool:
-        return any(
-            (
-                self.input_tokens > 0,
-                self.output_tokens > 0,
-                self.cache_creation_tokens > 0,
-                self.cache_read_tokens > 0,
-            )
-        )
-
 
 def filter_request_headers(headers: dict[str, str]) -> dict[str, str]:
     """剥除 hop-by-hop / 代理相关头，保留认证与业务头."""

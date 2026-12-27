@@ -37,7 +37,6 @@ from ..config.schema import (
 from ..routing.circuit_breaker import CircuitBreaker
 from ..routing.model_mapper import ModelMapper
 from ..routing.quota_guard import QuotaGuard
-from ..routing.tier import VendorTier
 from ..vendors.alibaba import AlibabaVendor
 from ..vendors.anthropic import AnthropicVendor
 from ..vendors.antigravity import AntigravityVendor
@@ -49,18 +48,7 @@ from ..vendors.minimax import MinimaxVendor
 from ..vendors.xiaomi import XiaomiVendor
 from ..vendors.zhipu import ZhipuVendor
 
-# 向后兼容别名
-BackendTier = VendorTier  # noqa: F401  (deprecated)
-
 logger = logging.getLogger(__name__)
-
-
-def _find_anthropic_vendor(router: Any) -> AnthropicVendor | None:
-    """从路由链中查找 Anthropic 供应商实例（用于旁路透传）."""
-    for tier in router.tiers:
-        if isinstance(tier.vendor, AnthropicVendor):
-            return tier.vendor
-    return None
 
 
 def _find_count_tokens_vendor(router: Any) -> BaseVendor | None:
@@ -264,10 +252,3 @@ def _resolve_antigravity_credentials(
             )
 
     return cfg
-
-
-# ── 向后兼容别名 (deprecated) ──────────────────────────────
-
-_find_anthropic_backend = _find_anthropic_vendor  # noqa: F401
-_find_copilot_backend = _find_copilot_vendor  # noqa: F401
-_create_backend_from_tier = _create_vendor_from_config  # noqa: F401
