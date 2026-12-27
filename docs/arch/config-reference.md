@@ -64,6 +64,7 @@
 
 - 首次 `start`（或 `config import`）时，源为 `start -c FILE` 指定的路径或 `~/.coding-proxy/config.yaml`（存在时）；`./config.yaml` **不会**被自动导入。
 - 导入前跑旧 loader 做等价校验：`resolve_config() == legacy load_config(source)`；不通过则不建库，本次以旧 YAML 只读运行（Config 页显示失败字段路径并禁写）。
+- 顶层字段留空（如 `pricing:`）当作没写，用默认值；`tiers:` 例外，留空表示按 `vendors` 的顺序。
 - 源文件不改名、不改写；marker 记录 sha256。拒启（strict）覆盖：`start -c` 显式指定的文件（始终 strict，与导入来源无关）；该文件即导入源（marker.source 指向它）；或存储无导入源（`imported_from` 为 None，含首启）时旧版会读取的 `./config.yaml` / `~/.coding-proxy/config.yaml`；其余情形（如经 `config import /tmp/custom.yaml` 导入后，home 下遗留的旧 YAML 被修改）只提示「不一致，确认无用后请删除」，不拒启。
 - 旧 `config/loader.py` 搜索链（`./config.yaml` → `~/.coding-proxy/config.yaml` → Pydantic 默认）保留为导入参考实现与测试基准，运行时不再读取。
 
