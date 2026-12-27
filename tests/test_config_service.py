@@ -1244,6 +1244,13 @@ def test_log_level_is_saved_and_used_in_upper_case(service, given, effective):
     assert bootstrap_settings(boot(None))[1].level == effective
 
 
+def test_stored_lower_case_log_level_is_shown_in_upper_case():
+    """升级前经旧 YAML 存进来的小写值：Config 页要和实际生效的一致。"""
+    service = _boot_home_yaml(yaml.safe_dump({"logging": {"level": "info"}}))
+
+    assert service.view()["values"]["logging"]["level"] == "INFO"
+
+
 @pytest.mark.parametrize("level", ["info", "Error", "WARN"])
 def test_saved_log_level_lets_logging_start(service, level):
     _save_level(service, level)

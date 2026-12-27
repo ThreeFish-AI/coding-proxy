@@ -506,7 +506,6 @@ class ConfigService:
         values: dict[str, Any] = {}
         for section in EDITABLE_SECTIONS:
             values[section] = copy.deepcopy(effective.get(section))
-        _upper_log_level(values.get("logging"))
         present = [v.get("vendor") for v in values.get("vendors") or []]
         values["absent_vendors"] = [t for t in _VENDOR_TYPE_LIST if t not in present]
         for section in BOOTSTRAP_SECTIONS:
@@ -517,6 +516,7 @@ class ConfigService:
             merged = deep_merge(base, raw) if isinstance(raw, dict) else base
             merged.pop("google_client_secret", None)
             values[section] = merged
+        _upper_log_level(values["logging"])  # 存着的小写旧值照实际生效的样子显示
         default_values: dict[str, Any] = {}
         for section in EDITABLE_SECTIONS:
             value = copy.deepcopy(defaults.get(section))
