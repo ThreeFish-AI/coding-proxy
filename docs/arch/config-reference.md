@@ -92,7 +92,7 @@
 
 | 字段           | 类型        | 默认值    | 说明                                     |
 | -------------- | ----------- | --------- | ---------------------------------------- |
-| `level`        | str         | `"INFO"`  | 控制台日志级别                           |
+| `level`        | str         | `"INFO"`  | 控制台日志级别：`DEBUG` / `INFO` / `WARNING` / `ERROR` / `CRITICAL`（另认 `TRACE`、`WARN`、`FATAL`、`NOTSET`），大小写均可、统一转大写；保存时拒绝认不出的值，以前存进去的坏值或未设置的 `${VAR}` 按 `INFO` |
 | `file`         | str \| null | `null`    | 文件日志路径；`null` 时 CLI 启动回落 `.logs/coding-proxy.log`，空串 `""` 禁用文件日志（仅控制台） |
 | `max_bytes`    | int         | `5242880` | 单个日志文件最大字节数（5 MB），触发轮转 |
 | `backup_count` | int         | `5`       | 保留的已压缩备份文件数                   |

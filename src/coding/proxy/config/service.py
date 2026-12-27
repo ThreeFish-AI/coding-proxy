@@ -74,6 +74,7 @@ from .secrets import (
     secret_hint,
     strip_section_secrets,
 )
+from .server import normalize_log_level
 from .store import (
     MAX_HISTORY,
     ConfigStore,
@@ -331,6 +332,14 @@ def _check_tiers(value: Any, errors: list) -> None:
         errors.append(_err(["tiers"], "包含重复的 vendor"))
 
 
+def _upper_log_level(section: Any) -> None:
+    """原地把认得的日志级别改成大写；模板节点与认不出的旧值原样保留."""
+    if isinstance(section, dict) and (
+        level := normalize_log_level(section.get("level"))
+    ):
+        section["level"] = level
+
+
 def _indexed(section: str, value: Any) -> Any:
     """按错误 ``loc`` 的寻址方式组织 section 值（vendors 按类型、policies 包装）."""
     if section == "vendors" and isinstance(value, list):
@@ -392,6 +401,15 @@ def boundary_errors(section: str, value: Any, current: Any = _MISSING) -> list[d
                     ["antigravity_gateway", "base_url"],
                     rules,
                     allow_empty=True,
+                )
+        if section == "logging" and isinstance(value, dict) and "level" in value:
+            level = value["level"]
+            if not is_tmpl(level) and normalize_log_level(level) is None:
+                rules.append(
+                    _err(
+                        ["logging", "level"],
+                        "必须为 DEBUG / INFO / WARNING / ERROR / CRITICAL 之一",
+                    )
                 )
         info = ProxyConfig.model_fields.get(section)
         if info is not None:
@@ -488,6 +506,7 @@ class ConfigService:
         values: dict[str, Any] = {}
         for section in EDITABLE_SECTIONS:
             values[section] = copy.deepcopy(effective.get(section))
+        _upper_log_level(values.get("logging"))
         present = [v.get("vendor") for v in values.get("vendors") or []]
         values["absent_vendors"] = [t for t in _VENDOR_TYPE_LIST if t not in present]
         for section in BOOTSTRAP_SECTIONS:
@@ -646,6 +665,8 @@ class ConfigService:
             if section == "session_policies" and isinstance(value, list):
                 # list 形态（schema legacy 兼容写法）归一为 dict 后再落库
                 value = {"policies": value}
+            if section == "logging":
+                _upper_log_level(value)
             override = minimize_override(section, defaults.get(section), value)
             if override is NO_OVERRIDE:
                 new_sections.pop(section, None)

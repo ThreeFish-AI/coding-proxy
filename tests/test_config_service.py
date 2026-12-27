@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import logging.config
 import threading
 import time
 from pathlib import Path
@@ -22,7 +24,9 @@ from coding.proxy.config.service import (
     ConfigValidationError,
 )
 from coding.proxy.config.store import ConfigStore, RevisionConflict
+from coding.proxy.logging import build_log_config
 from coding.proxy.server.app import create_app
+from coding.proxy.server.generations import bootstrap_settings
 
 PLANTED = "sk-PLANTED-secret-value-0123456789"
 
@@ -1191,3 +1195,85 @@ async def test_stored_bad_concurrency_does_not_block_requests_or_other_edits(sto
 
     vendors = _with_vendor(service, "zhipu", timeout_ms=1234567)
     _cli(service, _vendors_payload(service, vendors))
+
+
+# ── 日志级别：大小写都收、统一大写，坏值不挡启动 ───────────
+
+
+def _start_logging() -> str:
+    """走一遍 ``start`` 装日志的步骤，返回生效的级别。"""
+    level = bootstrap_settings(boot(None))[1].level
+    try:
+        logging.config.dictConfig(build_log_config(level))
+    finally:
+        # dictConfig 会关掉 propagate，不还原的话后面的 caplog 抓不到日志
+        for logger in logging.root.manager.loggerDict.values():
+            if isinstance(logger, logging.Logger):
+                logger.handlers.clear()
+                logger.setLevel(logging.NOTSET)
+                logger.propagate = True
+        logging.getLogger().setLevel(logging.WARNING)
+    return level
+
+
+def _save_level(service: ConfigService, level):
+    return _cli(
+        service,
+        {
+            "revisions": {"logging": service.revision("logging")},
+            "sections": {"logging": {"level": level}},
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("given", "effective"),
+    [
+        ("info", "INFO"),
+        ("Debug", "DEBUG"),
+        ("warning", "WARNING"),
+        ("warn", "WARN"),
+        ("WARN", "WARN"),
+        ("trace", "TRACE"),
+    ],
+)
+def test_log_level_is_saved_and_used_in_upper_case(service, given, effective):
+    _save_level(service, given)
+
+    assert service.view()["values"]["logging"]["level"] == effective
+    assert bootstrap_settings(boot(None))[1].level == effective
+
+
+@pytest.mark.parametrize("level", ["info", "Error", "WARN"])
+def test_saved_log_level_lets_logging_start(service, level):
+    _save_level(service, level)
+
+    assert _start_logging() == level.upper()
+
+
+@pytest.mark.parametrize("level", ["verbose", "", 10, None])
+def test_unknown_log_level_is_rejected(service, level):
+    with pytest.raises(ConfigValidationError) as ei:
+        _save_level(service, level)
+
+    assert ["logging", "level"] in _locs(ei)
+
+
+@pytest.mark.parametrize(
+    ("stored", "env", "effective"),
+    [
+        ("verbose", None, "INFO"),
+        ("info", None, "INFO"),
+        ("${CP_LEVEL}", None, "INFO"),
+        ("${CP_LEVEL}", "debug", "DEBUG"),
+    ],
+    ids=["unknown", "lower_case", "unset_variable", "lower_case_variable"],
+)
+def test_stored_log_level_never_blocks_startup(monkeypatch, stored, env, effective):
+    monkeypatch.delenv("CP_LEVEL", raising=False)
+    if env:
+        monkeypatch.setenv("CP_LEVEL", env)
+    _boot_home_yaml(yaml.safe_dump({"logging": {"level": stored}}))
+
+    assert resolve_config().config is not None
+    assert _start_logging() == effective
