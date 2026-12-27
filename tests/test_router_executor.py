@@ -852,6 +852,93 @@ def test_message_429_cools_down_for_retry_after(content):
     assert round(tiers[0].rate_limit_remaining_seconds) in (32, 33)
 
 
+# ── 后面的层没得试时，交出最后一次真实的上游错误 ─────────────
+
+
+def _open_circuit(tier: VendorTier) -> VendorTier:
+    while tier.circuit_breaker.can_execute():
+        tier.record_failure()
+    return tier
+
+
+_REFUSALS = {
+    "500": _error(500),
+    "400_semantic": VendorResponse(
+        status_code=400,
+        raw_body=b'{"error":{"type":"invalid_request_error","message":"bad"}}',
+        error_type="invalid_request_error",
+        error_message="bad",
+    ),
+}
+
+
+@pytest.mark.parametrize("refusal", _REFUSALS.values(), ids=_REFUSALS)
+def test_message_error_is_returned_when_later_tiers_are_open(refusal):
+    tiers = _message_tiers(refusal, _ok())
+    _open_circuit(tiers[1])
+
+    (response,) = _post_messages(tiers)
+
+    assert response.status_code == refusal.status_code
+    assert response.content == refusal.raw_body
+
+
+def test_message_error_of_the_last_tried_tier_wins():
+    tiers = _message_tiers(_error(500), _error(503), _ok())
+    _open_circuit(tiers[2])
+
+    (response,) = _post_messages(tiers)
+
+    assert response.status_code == 503
+
+
+_EXCEPTIONS = {
+    "connect_error": (httpx.ConnectError("refused"), 502, "refused"),
+    "remote_protocol": (httpx.RemoteProtocolError("x"), 500, "RemoteProtocolError"),
+    "unexpected": (RuntimeError("x"), 500, "RuntimeError"),
+    "token_error": (TokenAcquireError("expired"), 503, "expired"),
+}
+
+
+@pytest.mark.parametrize(
+    ("exc", "status", "text"), _EXCEPTIONS.values(), ids=_EXCEPTIONS
+)
+def test_message_exception_is_raised_when_later_tiers_are_open(exc, status, text):
+    tiers = _message_tiers(_ok(), _ok())
+    tiers[0].vendor.send_message.side_effect = exc
+    _open_circuit(tiers[1])
+
+    (response,) = _post_messages(tiers)
+
+    assert response.status_code == status
+    assert text in response.json()["error"]["message"]
+
+
+@pytest.mark.parametrize(
+    ("exc", "status", "text"), _EXCEPTIONS.values(), ids=_EXCEPTIONS
+)
+def test_stream_exception_is_raised_when_later_tiers_are_open(exc, status, text):
+    tiers, calls = _two_stream_tiers(exc, emit_first=False)
+    _open_circuit(tiers[1])
+
+    body = _post_stream(tiers)
+
+    assert calls == ["first"]
+    assert "event: error" in body
+    assert text in body
+
+
+def test_no_tier_tried_still_reports_no_available_vendor():
+    tiers = _message_tiers(_ok(), _ok())
+    _open_circuit(tiers[0])
+    _open_circuit(tiers[1])
+
+    (response,) = _post_messages(tiers)
+
+    assert response.status_code == 400
+    assert response.json()["error"]["type"] == "invalid_request_error"
+
+
 # ── 错误处理测试 ─────────────────────────────────────────
 
 

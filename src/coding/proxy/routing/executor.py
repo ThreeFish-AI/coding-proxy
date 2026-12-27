@@ -1225,7 +1225,7 @@ class _RouteExecutor:
             except Exception as exc:
                 _log_unexpected("stream", tier.name, exc)
                 tier.record_failure()
-                failed_tier_name = tier.name
+                failed_tier_name, last_exc = tier.name, exc
                 if not is_last:
                     continue
                 raise
@@ -1276,6 +1276,7 @@ class _RouteExecutor:
         )
         skipped_head: str | None = None  # 因熔断/限速/配额被跳过的链头（绑定会话）
         last_idx = len(effective_tiers) - 1
+        last_error: VendorResponse | Exception | None = None  # 最后一次上游错误
 
         for i, tier in enumerate(effective_tiers):
             is_last = i == last_idx
@@ -1400,7 +1401,7 @@ class _RouteExecutor:
                         err_msg,
                         diagnostic,
                     )
-                    failed_tier_name = tier.name
+                    failed_tier_name, last_error = tier.name, resp
                     continue
 
                 if tier.vendor.should_trigger_failover(
@@ -1428,7 +1429,7 @@ class _RouteExecutor:
                             resp.status_code,
                             next_info,
                         )
-                        failed_tier_name = tier.name
+                        failed_tier_name, last_error = tier.name, resp
                         continue
 
                 # 最后一层或不可 failover 的错误：记录并返回原始响应
@@ -1461,7 +1462,7 @@ class _RouteExecutor:
                 return resp
 
             except TokenAcquireError as exc:
-                failed_tier_name, last_exc = await self._handle_token_error(
+                failed_tier_name, last_error = await self._handle_token_error(
                     tier, exc, is_last, failed_tier_name
                 )
                 if is_last:
@@ -1471,18 +1472,23 @@ class _RouteExecutor:
             except (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError) as exc:
                 _log_http_error_detail(tier.name, exc, is_stream=False, tier=tier)
                 tier.record_failure()
-                failed_tier_name = tier.name
+                failed_tier_name, last_error = tier.name, exc
                 if is_last:
                     raise
                 continue
             except Exception as exc:
                 _log_unexpected("message", tier.name, exc)
                 tier.record_failure()
-                failed_tier_name = tier.name
+                failed_tier_name, last_error = tier.name, exc
                 if not is_last:
                     continue
                 raise
 
+        # 后面的层都没得试（熔断、限流、不兼容）：交出最后一次真实的上游错误
+        if isinstance(last_error, Exception):
+            raise last_error
+        if last_error is not None:
+            return last_error
         if incompatible_reasons:
             raise NoCompatibleVendorError(
                 _no_compatible_message(incompatible_reasons, bound_model),
