@@ -37,7 +37,6 @@ from ..config.schema import (
 from ..routing.circuit_breaker import CircuitBreaker
 from ..routing.model_mapper import ModelMapper
 from ..routing.quota_guard import QuotaGuard
-from ..routing.tier import VendorTier
 from ..vendors.alibaba import AlibabaVendor
 from ..vendors.anthropic import AnthropicVendor
 from ..vendors.antigravity import AntigravityVendor
@@ -48,9 +47,6 @@ from ..vendors.kimi import KimiVendor
 from ..vendors.minimax import MinimaxVendor
 from ..vendors.xiaomi import XiaomiVendor
 from ..vendors.zhipu import ZhipuVendor
-
-# 向后兼容别名
-BackendTier = VendorTier  # noqa: F401  (deprecated)
 
 logger = logging.getLogger(__name__)
 

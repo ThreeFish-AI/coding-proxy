@@ -28,24 +28,18 @@ from .base import (
     decode_error_body,
 )
 from .copilot_models import (  # noqa: F401
-    CopilotMisdirectedRequest,
-    CopilotModelResolver,
-    _copilot_model_family,
-    _copilot_model_major,
-    _copilot_model_version_rank,
-    _select_copilot_model,
-    normalize_copilot_requested_model,
-)
-from .copilot_token_manager import CopilotTokenManager
-from .copilot_urls import (  # noqa: F401
     _EDITOR_PLUGIN_VERSION,
     _EDITOR_VERSION,
     _GITHUB_API_VERSION,
     _USER_AGENT,
+    CopilotMisdirectedRequest,
+    CopilotModelResolver,
     _normalize_base_url,
     build_copilot_candidate_base_urls,
+    normalize_copilot_requested_model,
     resolve_copilot_base_url,
 )
+from .copilot_token_manager import CopilotTokenManager
 
 # Copilot421RetryHandler 已从 copilot_retry.py 合并至本文件末尾
 from .mixins import TokenBackendMixin

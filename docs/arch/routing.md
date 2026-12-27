@@ -44,8 +44,6 @@ class VendorTier:
     _rate_limit_deadline: float = 0.0
 ```
 
-**向后兼容别名**：`BackendTier = VendorTier`（deprecated）
-
 **关键方法**：
 
 | 方法                                                                     | 逻辑                                                                      |

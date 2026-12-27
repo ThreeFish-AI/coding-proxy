@@ -199,7 +199,3 @@ class VendorTier:
             "is_rate_limited": self._rate_limit_deadline > now,
             "remaining_seconds": round(remaining, 1),
         }
-
-
-# 向后兼容别名
-BackendTier = VendorTier
