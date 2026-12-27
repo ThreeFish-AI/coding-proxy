@@ -22,8 +22,10 @@ from coding.proxy.compat.canonical import (
     CompatibilityStatus,
     build_canonical_request,
 )
+from coding.proxy.config.resiliency import FailoverConfig
 from coding.proxy.config.routing import ModelPricingEntry
 from coding.proxy.config.session_policy import TitleVendorBinding
+from coding.proxy.config.vendors import KimiConfig
 from coding.proxy.pricing import PricingTable
 from coding.proxy.routing.circuit_breaker import CircuitBreaker
 from coding.proxy.routing.executor import (
@@ -38,6 +40,7 @@ from coding.proxy.routing.executor import (
     _log_vendor_response_error,
     _RouteExecutor,
 )
+from coding.proxy.routing.model_mapper import ModelMapper
 from coding.proxy.routing.quota_guard import QuotaGuard
 from coding.proxy.routing.router import RequestRouter
 from coding.proxy.routing.session_manager import RouteSessionManager
@@ -62,6 +65,7 @@ from coding.proxy.vendors.base import (
     VendorCapabilities,
     VendorResponse,
 )
+from coding.proxy.vendors.kimi import KimiVendor
 from coding.proxy.vendors.token_manager import TokenAcquireError
 
 # ── Mock 供应商工厂 ─────────────────────────────────────────
@@ -816,6 +820,36 @@ def test_message_error_response_is_not_a_success():
     _post_messages(tiers)
 
     assert tiers[0].circuit_breaker.get_info()["failure_count"] == 1
+
+
+# ── 429 响应体读不出内容时也按 retry-after 冷却 ─────────────
+
+_THROTTLE_BODIES = {
+    "empty": b"",
+    "json_null": b"null",
+    "null_error": b'{"error":null}',
+    "null_message": b'{"error":{"type":null,"message":null}}',
+    "string_error": b'{"error":"slow down"}',
+    "normal": b'{"error":{"type":"rate_limit_error","message":"slow"}}',
+}
+
+
+@pytest.mark.parametrize("content", _THROTTLE_BODIES.values(), ids=_THROTTLE_BODIES)
+def test_message_429_cools_down_for_retry_after(content):
+    def upstream(request: httpx.Request) -> httpx.Response:
+        headers = {"retry-after": "30", "content-type": "application/json"}
+        return httpx.Response(429, content=content, headers=headers)
+
+    kimi = KimiVendor(KimiConfig(api_key="fake"), ModelMapper([]), FailoverConfig())
+    kimi._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(upstream), base_url="https://up.invalid"
+    )
+    tiers = [_make_tier(kimi), *_message_tiers(_ok())]
+
+    (response,) = _post_messages(tiers)
+
+    assert response.status_code == 200
+    assert round(tiers[0].rate_limit_remaining_seconds) in (32, 33)
 
 
 # ── 错误处理测试 ─────────────────────────────────────────

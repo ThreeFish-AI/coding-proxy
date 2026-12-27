@@ -346,7 +346,8 @@ class BaseVendor(ABC):
         if body and "error" in body:
             error = body["error"]
             error_type = error.get("type", "")
-            error_message = error.get("message", "").lower()
+            # 响应体为空时执行器传进来的是 "message": None
+            error_message = str(error.get("message") or "").lower()
             if error_type in self._failover_config.error_types:
                 return True
             for pattern in self._failover_config.error_message_patterns:
