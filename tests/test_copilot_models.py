@@ -5,19 +5,11 @@ import time
 from coding.proxy.vendors.copilot_models import (
     CopilotExchangeDiagnostics,
     CopilotModelCatalog,
+    copilot_model_family,
+    copilot_model_major,
+    copilot_model_version_rank,
     normalize_copilot_requested_model,
-)
-from coding.proxy.vendors.copilot_models import (
-    _copilot_model_family as copilot_model_family,
-)
-from coding.proxy.vendors.copilot_models import (
-    _copilot_model_major as copilot_model_major,
-)
-from coding.proxy.vendors.copilot_models import (
-    _copilot_model_version_rank as copilot_model_version_rank,
-)
-from coding.proxy.vendors.copilot_models import (
-    _select_copilot_model as select_copilot_model,
+    select_copilot_model,
 )
 
 # ── normalize_copilot_requested_model ────────────────────

@@ -41,11 +41,8 @@ class VendorTier:
     circuit_breaker: CircuitBreaker | None = None
     quota_guard: QuotaGuard | None = None
     weekly_quota_guard: QuotaGuard | None = None
-    retry_config: RetryConfig | None = None
     _rate_limit_deadline: float = 0.0
 ```
-
-**向后兼容别名**：`BackendTier = VendorTier`（deprecated）
 
 **关键方法**：
 
@@ -91,6 +88,8 @@ class VendorTier:
 | `log_model_call(vendor, model_requested, model_served, duration, usage)` | 输出 ModelCall 级别 Access Log（含定价）                 |
 | `record(vendor, ..., evidence_records)`                                  | 持久化用量到 TokenLogger + evidence 记录（Copilot 专用） |
 | `build_nonstream_evidence_records(...)`                                  | 构建非流式证据记录                                       |
+
+**输入 token 口径**：落账的 `input_tokens` 不含缓存命中部分，缓存单列在 `cache_read_tokens`。Anthropic 的 `input_tokens` 本就如此；OpenAI（`prompt_tokens`、Responses 的 `input_tokens`）与 Gemini（`promptTokenCount`）的输入总数含缓存，记账前扣减（不小于 0；公用函数 [`uncached_input_tokens`](../../src/coding/proxy/model/vendor.py)，Copilot 非流式在 `openai_to_anthropic` 转换时扣）。证据表里的原始用量保持上游原样，Copilot 除外：它的证据取自转换后的用量，输入已是净值，加上缓存读才是上游总数。另一个例外是 Antigravity 供应商层：`gemini_to_anthropic` 与 `gemini_sse_adapter` 转换时丢掉了缓存数，输入记的是总数。
 
 ---
 
@@ -138,8 +137,6 @@ class VendorTier:
 | 函数/类                         | 说明                                                                                |
 | ------------------------------- | ----------------------------------------------------------------------------------- |
 | `RetryConfig`                   | 数据类：max_retries / initial_delay_ms / max_delay_ms / backoff_multiplier / jitter |
-| `is_retryable_error(exc)`       | 判断异常是否值得重试                                                                |
-| `is_retryable_status(code)`     | 判断状态码是否值得重试（5xx）                                                       |
 | `calculate_delay(attempt, cfg)` | 计算第 N 次重试延迟（含 Full Jitter）                                               |
 
 > **参数默认值**：参见 [配置参考 -- RetryConfig](./config-reference.md#elastic-params)

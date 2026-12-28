@@ -28,10 +28,7 @@ from coding.proxy.config.schema import (
     ZhipuConfig,
 )
 from coding.proxy.routing.model_mapper import ModelMapper
-from coding.proxy.vendors.concurrency import (
-    ModelConcurrencyController,
-    ModelConcurrencyLimiter,
-)
+from coding.proxy.vendors.concurrency import ModelConcurrencyController
 from coding.proxy.vendors.native_anthropic import NativeAnthropicVendor
 from coding.proxy.vendors.zhipu import ZhipuVendor
 
@@ -166,10 +163,6 @@ class TestZhipuConcurrencyConfig:
 
 class TestModelConcurrencyControllerLimited:
     """ModelConcurrencyController limited 模式基础行为."""
-
-    def test_alias_compatibility(self) -> None:
-        """ModelConcurrencyLimiter 别名指向 ModelConcurrencyController."""
-        assert ModelConcurrencyLimiter is ModelConcurrencyController
 
     def test_mode_is_limited(self) -> None:
         ctrl = ModelConcurrencyController(ZhipuConcurrencyConfig(default=2))

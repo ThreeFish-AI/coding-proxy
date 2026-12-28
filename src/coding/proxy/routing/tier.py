@@ -9,7 +9,6 @@ from .. import clock
 from ..vendors.base import BaseVendor
 from .circuit_breaker import CircuitBreaker, CircuitState
 from .quota_guard import QuotaGuard, QuotaState
-from .retry import RetryConfig
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +21,6 @@ class VendorTier:
     circuit_breaker: CircuitBreaker | None = field(default=None)
     quota_guard: QuotaGuard | None = field(default=None)
     weekly_quota_guard: QuotaGuard | None = field(default=None)
-    retry_config: RetryConfig | None = field(default=None)
 
     # Rate Limit 精确截止时间（clock.monotonic() 时间戳），0 表示无限制
     _rate_limit_deadline: float = field(default=0.0, repr=False)
@@ -201,7 +199,3 @@ class VendorTier:
             "is_rate_limited": self._rate_limit_deadline > now,
             "remaining_seconds": round(remaining, 1),
         }
-
-
-# 向后兼容别名
-BackendTier = VendorTier

@@ -62,7 +62,8 @@ def extract_error_message(
     if isinstance(resp_body, dict):
         error = resp_body.get("error")
         if isinstance(error, dict):
-            return error.get("message")
+            message = error.get("message")
+            return None if message is None else str(message)
         if isinstance(error, str):
             return error
         message = resp_body.get("message")
@@ -103,6 +104,35 @@ class UsageInfo:
     cache_creation_tokens: int = 0
     cache_read_tokens: int = 0
     request_id: str = ""
+
+    def __post_init__(self) -> None:
+        # 上游可能把某一类用量写成 null，记账和算费用都按 0
+        self.input_tokens = self.input_tokens or 0
+        self.output_tokens = self.output_tokens or 0
+        self.cache_creation_tokens = self.cache_creation_tokens or 0
+        self.cache_read_tokens = self.cache_read_tokens or 0
+
+    @property
+    def total_tokens(self) -> int:
+        """四类 token 之和（配额窗口按它累计）."""
+        return (
+            self.input_tokens
+            + self.output_tokens
+            + self.cache_creation_tokens
+            + self.cache_read_tokens
+        )
+
+
+def prompt_cached_tokens(usage: dict[str, Any]) -> int:
+    """缓存命中数：``cache_read_input_tokens``，或 OpenAI 嵌套的 ``cached_tokens``."""
+    details = usage.get("prompt_tokens_details")
+    nested = details.get("cached_tokens") if isinstance(details, dict) else None
+    return usage.get("cache_read_input_tokens") or nested or 0
+
+
+def uncached_input_tokens(total: int | None, cached: int | None) -> int:
+    """OpenAI / Gemini 口径的输入总数含缓存命中部分，记账的输入要扣掉它."""
+    return max(int(total or 0) - int(cached or 0), 0)
 
 
 class CapabilityLossReason(Enum):

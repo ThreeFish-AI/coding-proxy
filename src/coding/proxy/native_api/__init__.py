@@ -13,27 +13,18 @@
 - :mod:`.routes`         — ``register_native_api_routes`` FastAPI 集成
 
 .. note::
-    本模块顶层仅导入**纯配置**（不触发 httpx / routing 依赖），以避免与
-    ``config/schema.py`` 的循环导入。``NativeProxyHandler`` / ``register_native_api_routes``
-    等需通过各自子模块按需引入。
+    本模块顶层不导入任何子模块，以避免与 ``config/schema.py`` 的循环导入；
+    ``NativeProxyHandler`` 等公开符号在首次访问时才加载。
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .config import NativeApiConfig, NativeProviderConfig
-
 if TYPE_CHECKING:  # 仅类型标注使用，运行时不触发循环导入
     from .handler import NativeProxyHandler
-    from .operation import OperationClassifier
     from .routes import register_native_api_routes
-    from .usage_registry import (
-        ExtractionResult,
-        StreamingUsageAccumulator,
-        extract_usage,
-        register_extractor,
-    )
+    from .usage_registry import ExtractionResult, extract_usage
 
 
 def __getattr__(name: str):  # noqa: D401 - pep 562 lazy export
@@ -46,20 +37,11 @@ def __getattr__(name: str):  # noqa: D401 - pep 562 lazy export
         from .handler import NativeProxyHandler as _cls
 
         return _cls
-    if name == "OperationClassifier":
-        from .operation import OperationClassifier as _cls
-
-        return _cls
     if name == "register_native_api_routes":
         from .routes import register_native_api_routes as _fn
 
         return _fn
-    if name in {
-        "ExtractionResult",
-        "StreamingUsageAccumulator",
-        "extract_usage",
-        "register_extractor",
-    }:
+    if name in {"ExtractionResult", "extract_usage"}:
         import importlib
 
         mod = importlib.import_module(".usage_registry", __name__)
@@ -72,13 +54,8 @@ def __getattr__(name: str):  # noqa: D401 - pep 562 lazy export
 
 
 __all__ = [
-    "NativeApiConfig",
-    "NativeProviderConfig",
     "NativeProxyHandler",
-    "OperationClassifier",
     "register_native_api_routes",
     "ExtractionResult",
-    "StreamingUsageAccumulator",
     "extract_usage",
-    "register_extractor",
 ]

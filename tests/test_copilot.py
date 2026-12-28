@@ -15,11 +15,11 @@ from coding.proxy.vendors.base import CapabilityLossReason, RequestCapabilities
 from coding.proxy.vendors.copilot import (
     CopilotTokenManager,
     CopilotVendor,
-    _select_copilot_model,
     build_copilot_candidate_base_urls,
     normalize_copilot_requested_model,
     resolve_copilot_base_url,
 )
+from coding.proxy.vendors.copilot_models import select_copilot_model
 from coding.proxy.vendors.token_manager import TokenAcquireError, TokenErrorKind
 
 
@@ -337,7 +337,7 @@ def test_normalize_copilot_requested_model():
 
 
 def test_select_copilot_model_prefers_same_family_highest_version():
-    selected, reason = _select_copilot_model(
+    selected, reason = select_copilot_model(
         "claude-sonnet-4-20250514",
         ["claude-sonnet-4.5", "claude-sonnet-4.6", "claude-opus-4.6"],
     )
@@ -346,7 +346,7 @@ def test_select_copilot_model_prefers_same_family_highest_version():
 
 
 def test_select_copilot_model_does_not_cross_family():
-    selected, reason = _select_copilot_model(
+    selected, reason = select_copilot_model(
         "claude-sonnet-4-20250514",
         ["claude-opus-4.6"],
     )
@@ -1018,3 +1018,82 @@ async def test_resolve_model_config_mapping_all_three_families():
         )
         assert resolved == expected, f"{requested} 期望 {expected}，实际 {resolved}"
         assert vendor._last_model_resolution_reason == "config_model_mapping"
+
+
+# --- 并发请求各用各的模型 ---
+
+
+def _interleaved_copilot(*, hopeless: bool):
+    """opus 请求每次收到「模型不支持」之前，先完整插进来一条 haiku 请求."""
+    vendor = CopilotVendor(CopilotConfig(github_token="fake"), FailoverConfig())
+    opus_models: list[str] = []
+
+    async def token() -> str:
+        return "fake"
+
+    async def haiku() -> None:
+        await vendor.send_message(
+            {
+                "model": "claude-haiku-4-5",
+                "messages": [{"role": "user", "content": "h"}],
+            },
+            {},
+        )
+
+    async def reply(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/models"):
+            ids = [{"id": "claude-opus-4.6"}, {"id": "claude-haiku-4.5"}]
+            return httpx.Response(200, json={"data": ids})
+        body = json.loads(request.content)
+        if "opus" in json.dumps(body["messages"]):
+            opus_models.append(body["model"])
+            await haiku()
+            if len(opus_models) == 1 or hopeless:
+                error = {"code": "model_not_supported", "message": "no"}
+                return httpx.Response(400, json={"error": error})
+        if body.get("stream"):
+            sse = b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
+            return httpx.Response(200, content=sse)
+        choice = {"message": {"content": "ok"}, "finish_reason": "stop"}
+        return httpx.Response(200, json={"choices": [choice]})
+
+    vendor._token_manager.get_token = token
+    vendor._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(reply), base_url="https://up.invalid"
+    )
+    return vendor, opus_models
+
+
+async def _ask_opus(vendor: CopilotVendor, *, stream: bool):
+    body = {
+        "model": "claude-opus-4-6",
+        "stream": stream,
+        "messages": [{"role": "user", "content": "opus"}],
+    }
+    if stream:
+        return [c async for c in vendor.send_message_stream(body, {})]
+    return await vendor.send_message(body, {})
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["message", "stream"])
+async def test_copilot_model_retry_keeps_this_requests_model(stream):
+    vendor, opus_models = _interleaved_copilot(hopeless=False)
+    await _ask_opus(vendor, stream=stream)
+    assert opus_models == ["claude-opus-4.6", "claude-opus-4.6"]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["message", "stream"])
+async def test_copilot_model_not_supported_error_names_this_requests_model(stream):
+    vendor, _ = _interleaved_copilot(hopeless=True)
+    if stream:
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            await _ask_opus(vendor, stream=True)
+        error = exc_info.value.response.json()["error"]
+    else:
+        error = json.loads((await _ask_opus(vendor, stream=False)).raw_body)["error"]
+    assert error["details"] | {"available_models": []} == {
+        "requested_model": "claude-opus-4-6",
+        "normalized_model": "claude-opus-4",
+        "resolved_model": "claude-opus-4.6",
+        "available_models": [],
+    }

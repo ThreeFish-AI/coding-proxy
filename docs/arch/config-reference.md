@@ -64,6 +64,7 @@
 
 - 首次 `start`（或 `config import`）时，源为 `start -c FILE` 指定的路径或 `~/.coding-proxy/config.yaml`（存在时）；`./config.yaml` **不会**被自动导入。
 - 导入前跑旧 loader 做等价校验：`resolve_config() == legacy load_config(source)`；不通过则不建库，本次以旧 YAML 只读运行（Config 页显示失败字段路径并禁写）。
+- 顶层字段留空（如 `pricing:`）当作没写，用默认值；`tiers:` 例外，留空表示按 `vendors` 的顺序。
 - 源文件不改名、不改写；marker 记录 sha256。拒启（strict）覆盖：`start -c` 显式指定的文件（始终 strict，与导入来源无关）；该文件即导入源（marker.source 指向它）；或存储无导入源（`imported_from` 为 None，含首启）时旧版会读取的 `./config.yaml` / `~/.coding-proxy/config.yaml`；其余情形（如经 `config import /tmp/custom.yaml` 导入后，home 下遗留的旧 YAML 被修改）只提示「不一致，确认无用后请删除」，不拒启。
 - 旧 `config/loader.py` 搜索链（`./config.yaml` → `~/.coding-proxy/config.yaml` → Pydantic 默认）保留为导入参考实现与测试基准，运行时不再读取。
 
@@ -92,7 +93,7 @@
 
 | 字段           | 类型        | 默认值    | 说明                                     |
 | -------------- | ----------- | --------- | ---------------------------------------- |
-| `level`        | str         | `"INFO"`  | 控制台日志级别                           |
+| `level`        | str         | `"INFO"`  | 控制台日志级别：`DEBUG` / `INFO` / `WARNING` / `ERROR` / `CRITICAL`（另认 `TRACE`、`WARN`、`FATAL`、`NOTSET`），大小写均可、统一转大写；保存时拒绝认不出的值，以前存进去的坏值或未设置的 `${VAR}` 按 `INFO` |
 | `file`         | str \| null | `null`    | 文件日志路径；`null` 时 CLI 启动回落 `.logs/coding-proxy.log`，空串 `""` 禁用文件日志（仅控制台） |
 | `max_bytes`    | int         | `5242880` | 单个日志文件最大字节数（5 MB），触发轮转 |
 | `backup_count` | int         | `5`       | 保留的已压缩备份文件数                   |
@@ -184,6 +185,8 @@
 | --------- | -------------- | ------ | -------------------------------------------------------------------------------- |
 | `default` | int            | `3`    | 全局默认并行度（适用于所有未在 `models` 中显式覆盖的模型）；取值范围 `[1, 20]`   |
 | `models`  | map[str → int] | `{}`   | 按映射后模型名（如 `glm-5v-turbo` / `glm-5.1` / `glm-4.5-air`）自定义并行度上限 |
+
+`models` 的每个值与 `default` 同一范围：保存时只收 `[1, 20]` 的整数。升级前已经存进去的越界值不挡启动，也不挡同一 section 其他字段的保存，其中小于 1 的按 `default` 执行。
 
 配置示例（Dashboard → Config 或 `config set vendors.zhipu.concurrency '{...}'`）：
 

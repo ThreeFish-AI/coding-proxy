@@ -102,7 +102,7 @@ async def test_openai_style_stream_preserves_cache_read_tokens():
 
     events = _parse_events(collected)
     message_delta = next(event for event in events if event["event"] == "message_delta")
-    assert message_delta["data"]["usage"]["input_tokens"] == 25
+    assert message_delta["data"]["usage"]["input_tokens"] == 13
     assert message_delta["data"]["usage"]["output_tokens"] == 3
     assert message_delta["data"]["usage"]["cache_read_input_tokens"] == 12
 

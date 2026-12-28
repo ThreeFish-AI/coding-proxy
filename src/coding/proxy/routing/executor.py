@@ -452,7 +452,9 @@ def _log_http_error_detail(
             err = payload.get("error", {})
             if isinstance(err, dict):
                 detail_parts.append(f"  error_type={err.get('type', 'N/A')}")
-                detail_parts.append(f"  error_msg={err.get('message', 'N/A')[:200]}")
+                detail_parts.append(
+                    f"  error_msg={str(err.get('message') or 'N/A')[:200]}"
+                )
     else:
         # httpx 的传输异常常无消息（底层 anyio ClosedResourceError / EndOfStream 等被
         # 映射为空文案）：补上异常链，区分「上游断流」与「本地关闭 client」（如旧 generation 强制关闭）
@@ -1110,6 +1112,10 @@ class _RouteExecutor:
                             usage,
                             vendor_label=_VENDOR_PROTOCOL_LABEL_MAP.get(tier.name),
                         )
+                        # 数据一旦发给客户端就不能再换下一家（会拼出第二个
+                        # message_start），之后的错误按末层处理：记失败并抛出。
+                        if chunk:
+                            is_last = True
                         yield chunk, tier.name
 
                 info = self._recorder.build_usage_info(usage)
@@ -1123,12 +1129,7 @@ class _RouteExecutor:
                         tier.name,
                         usage,
                     )
-                tier.record_success(
-                    info.input_tokens
-                    + info.output_tokens
-                    + info.cache_creation_tokens
-                    + info.cache_read_tokens
-                )
+                tier.record_success(info.total_tokens)
                 duration = int((time.monotonic() - start) * 1000)
                 model = tier_body.get("model", "unknown")
                 model_served = usage.get("model_served") or tier.vendor.map_model(model)
@@ -1224,7 +1225,7 @@ class _RouteExecutor:
             except Exception as exc:
                 _log_unexpected("stream", tier.name, exc)
                 tier.record_failure()
-                failed_tier_name = tier.name
+                failed_tier_name, last_exc = tier.name, exc
                 if not is_last:
                     continue
                 raise
@@ -1275,6 +1276,7 @@ class _RouteExecutor:
         )
         skipped_head: str | None = None  # 因熔断/限速/配额被跳过的链头（绑定会话）
         last_idx = len(effective_tiers) - 1
+        last_error: VendorResponse | Exception | None = None  # 最后一次上游错误
 
         for i, tier in enumerate(effective_tiers):
             is_last = i == last_idx
@@ -1318,6 +1320,7 @@ class _RouteExecutor:
                     resp = await tier.vendor.send_message(body_for_tier, headers)
 
                 if resp.status_code < 400:
+                    tier.record_success(resp.usage.total_tokens)
                     duration = int((time.monotonic() - start) * 1000)
                     model = tier_body.get("model", "unknown")
                     model_served = resp.model_served or tier.vendor.map_model(model)
@@ -1398,7 +1401,7 @@ class _RouteExecutor:
                         err_msg,
                         diagnostic,
                     )
-                    failed_tier_name = tier.name
+                    failed_tier_name, last_error = tier.name, resp
                     continue
 
                 if tier.vendor.should_trigger_failover(
@@ -1426,7 +1429,7 @@ class _RouteExecutor:
                             resp.status_code,
                             next_info,
                         )
-                        failed_tier_name = tier.name
+                        failed_tier_name, last_error = tier.name, resp
                         continue
 
                 # 最后一层或不可 failover 的错误：记录并返回原始响应
@@ -1459,7 +1462,7 @@ class _RouteExecutor:
                 return resp
 
             except TokenAcquireError as exc:
-                failed_tier_name, last_exc = await self._handle_token_error(
+                failed_tier_name, last_error = await self._handle_token_error(
                     tier, exc, is_last, failed_tier_name
                 )
                 if is_last:
@@ -1469,18 +1472,23 @@ class _RouteExecutor:
             except (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError) as exc:
                 _log_http_error_detail(tier.name, exc, is_stream=False, tier=tier)
                 tier.record_failure()
-                failed_tier_name = tier.name
+                failed_tier_name, last_error = tier.name, exc
                 if is_last:
                     raise
                 continue
             except Exception as exc:
                 _log_unexpected("message", tier.name, exc)
                 tier.record_failure()
-                failed_tier_name = tier.name
+                failed_tier_name, last_error = tier.name, exc
                 if not is_last:
                     continue
                 raise
 
+        # 后面的层都没得试（熔断、限流、不兼容）：交出最后一次真实的上游错误
+        if isinstance(last_error, Exception):
+            raise last_error
+        if last_error is not None:
+            return last_error
         if incompatible_reasons:
             raise NoCompatibleVendorError(
                 _no_compatible_message(incompatible_reasons, bound_model),
@@ -1642,7 +1650,7 @@ class _RouteExecutor:
                         "trying next tier without recording failure",
                         tier.name,
                         error.get("type") if isinstance(error, dict) else None,
-                        stream_err_msg[:500],
+                        str(stream_err_msg or "N/A")[:500],
                         diagnostic,
                     )
                 return True, tier.name, exc

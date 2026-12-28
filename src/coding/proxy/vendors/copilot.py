@@ -28,24 +28,18 @@ from .base import (
     decode_error_body,
 )
 from .copilot_models import (  # noqa: F401
-    CopilotMisdirectedRequest,
-    CopilotModelResolver,
-    _copilot_model_family,
-    _copilot_model_major,
-    _copilot_model_version_rank,
-    _select_copilot_model,
-    normalize_copilot_requested_model,
-)
-from .copilot_token_manager import CopilotTokenManager
-from .copilot_urls import (  # noqa: F401
     _EDITOR_PLUGIN_VERSION,
     _EDITOR_VERSION,
     _GITHUB_API_VERSION,
     _USER_AGENT,
+    CopilotMisdirectedRequest,
+    CopilotModelResolver,
     _normalize_base_url,
     build_copilot_candidate_base_urls,
+    normalize_copilot_requested_model,
     resolve_copilot_base_url,
 )
+from .copilot_token_manager import CopilotTokenManager
 
 # Copilot421RetryHandler 已从 copilot_retry.py 合并至本文件末尾
 from .mixins import TokenBackendMixin
@@ -60,8 +54,8 @@ class Copilot421RetryHandler:
     """封装 Copilot 421 Misdirected 重试策略.
 
     GitHub Copilot API 在某些情况下返回 421 Misdirected Request，
-    表示当前端点不可用，需尝试其他候选 URL。此处理器统一了
-    同步请求和流式请求的 421 重试逻辑。
+    表示当前端点不可用，需尝试其他候选 URL。流式请求的重试见
+    ``CopilotVendor._stream_with_421_retry``。
     """
 
     def __init__(self, backend: Any) -> None:
@@ -109,51 +103,6 @@ class Copilot421RetryHandler:
             self._backend._last_421_base_url = retry_base_url
 
         return last_response
-
-    async def execute_stream_with_retry(
-        self,
-        stream_fn: Any,
-    ) -> AsyncIterator[bytes]:
-        """流式请求的 421 重试（异步生成器）.
-
-        Args:
-            stream_fn: 接受 httpx.AsyncClient 并返回 AsyncIterator[bytes] 的可调用对象
-        """
-        current_base_url = self._backend._resolved_base_url
-        self._backend._begin_request(current_base_url)
-        last_exc: httpx.HTTPStatusError | None = None
-
-        try:
-            async for chunk in stream_fn(self._backend._get_client()):
-                yield chunk
-            return
-        except httpx.HTTPStatusError as exc:
-            if exc.response is None or exc.response.status_code != 421:
-                raise
-            self._backend._last_421_base_url = _normalize_base_url(current_base_url)
-            last_exc = exc
-
-        for retry_base_url in self._backend._retry_base_urls(current_base_url):
-            self._backend._last_retry_base_url = retry_base_url
-            async with self._backend._create_fresh_client(
-                retry_base_url
-            ) as retry_client:
-                try:
-                    async for chunk in stream_fn(retry_client):
-                        yield chunk
-                    await self._backend._activate_base_url(retry_base_url)
-                    return
-                except httpx.HTTPStatusError as retry_exc:
-                    last_exc = retry_exc
-                    if (
-                        retry_exc.response is None
-                        or retry_exc.response.status_code != 421
-                    ):
-                        raise
-                    self._backend._last_421_base_url = retry_base_url
-
-        if last_exc:
-            raise last_exc
 
 
 class CopilotVendor(TokenBackendMixin, BaseVendor):
@@ -353,6 +302,7 @@ class CopilotVendor(TokenBackendMixin, BaseVendor):
         *,
         body: dict[str, Any],
         prepared_headers: dict[str, str],
+        resolution: dict[str, str],
     ) -> httpx.Response:
         response = await self._request_with_421_retry(
             "POST",
@@ -365,9 +315,10 @@ class CopilotVendor(TokenBackendMixin, BaseVendor):
 
         retried_body = dict(body)
         retried_body["model"] = await self._resolve_model_via_resolver(
-            self._last_requested_model or body.get("model", ""),
+            resolution.get("requested_model") or body.get("model", ""),
             force_refresh=True,
             refresh_reason="model_not_supported_retry",
+            resolution=resolution,
         )
         return await self._request_with_421_retry(
             "POST",
@@ -477,6 +428,7 @@ class CopilotVendor(TokenBackendMixin, BaseVendor):
         *,
         force_model_refresh: bool = False,
         model_refresh_reason: str = "request_prepare",
+        resolution: dict[str, str] | None = None,
     ) -> tuple[dict[str, Any], dict[str, str]]:
         """透传请求体，过滤 hop-by-hop 头并注入 Copilot token."""
         filtered = {
@@ -496,6 +448,7 @@ class CopilotVendor(TokenBackendMixin, BaseVendor):
             requested_model,
             force_refresh=force_model_refresh,
             refresh_reason=model_refresh_reason,
+            resolution=resolution,
         )
         return translated_body, prepared
 
@@ -519,9 +472,14 @@ class CopilotVendor(TokenBackendMixin, BaseVendor):
         *,
         force_refresh: bool,
         refresh_reason: str,
+        resolution: dict[str, str] | None = None,
     ) -> str:
-        """委托 CopilotModelResolver 解析模型名，并回写诊断到 Mixin 字段."""
-        diagnostics: dict[str, str] = {}
+        """委托 CopilotModelResolver 解析模型名，并回写诊断到 Mixin 字段.
+
+        ``resolution`` 收下本次的解析结果：await 之后还要用这些值的调用方读它，
+        ``_last_*`` 只供诊断接口报最近一次（会被并发请求改写）。
+        """
+        diagnostics = {} if resolution is None else resolution
         resolved = await self._model_resolver.resolve(
             requested_model,
             force_refresh=force_refresh,
@@ -580,10 +538,14 @@ class CopilotVendor(TokenBackendMixin, BaseVendor):
         request_body: dict[str, Any],
         headers: dict[str, str],
     ) -> VendorResponse:
-        body, prepared_headers = await self._prepare_request(request_body, headers)
+        resolution: dict[str, str] = {}
+        body, prepared_headers = await self._prepare_request(
+            request_body, headers, resolution=resolution
+        )
         response = await self._request_chat_with_model_retry(
             body=body,
             prepared_headers=prepared_headers,
+            resolution=resolution,
         )
 
         raw_content = response.content
@@ -593,9 +555,9 @@ class CopilotVendor(TokenBackendMixin, BaseVendor):
             if CopilotModelResolver.is_model_not_supported_response(response):
                 response = CopilotModelResolver.build_model_not_supported_response(
                     response,
-                    requested_model=self._last_requested_model,
-                    normalized_model=self._model_resolver.last_normalized_model,
-                    resolved_model=self._last_resolved_model,
+                    requested_model=resolution.get("requested_model", ""),
+                    normalized_model=resolution.get("normalized_model", ""),
+                    resolved_model=resolution.get("resolved_model", ""),
                     available_models=list(
                         self._model_resolver.catalog.available_models
                     ),
@@ -725,11 +687,13 @@ class CopilotVendor(TokenBackendMixin, BaseVendor):
         request_model: str,
     ) -> AsyncIterator[bytes]:
         """模型不支持时强制刷新模型列表后重试流式请求."""
+        resolution: dict[str, str] = {}
         retried_body, retried_headers = await self._prepare_request(
             request_body,
             headers,
             force_model_refresh=True,
             model_refresh_reason="model_not_supported_retry",
+            resolution=resolution,
         )
         try:
             async for chunk in self._stream_with_421_retry(
@@ -747,9 +711,9 @@ class CopilotVendor(TokenBackendMixin, BaseVendor):
                     request=exc.request,
                     response=CopilotModelResolver.build_model_not_supported_response(
                         exc.response,
-                        requested_model=self._last_requested_model,
-                        normalized_model=self._model_resolver.last_normalized_model,
-                        resolved_model=self._last_resolved_model,
+                        requested_model=resolution.get("requested_model", ""),
+                        normalized_model=resolution.get("normalized_model", ""),
+                        resolved_model=resolution.get("resolved_model", ""),
                         available_models=list(
                             self._model_resolver.catalog.available_models
                         ),

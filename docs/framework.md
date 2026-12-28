@@ -255,12 +255,12 @@ flowchart TD
 4. 流结束后：
    - `UsageRecorder.build_usage_info(usage)` 构建结构化用量信息
    - 检查缺失信号并 WARNING 日志
-   - `tier.record_success(input_tokens + output_tokens)` — 通知 CB 成功 + QG/WQG 记录用量 + 清除 RL deadline
+   - `tier.record_success(info.total_tokens)`（输入、输出、缓存创建、缓存读四类之和）— 通知 CB 成功 + QG/WQG 记录用量 + 清除 RL deadline
    - `UsageRecorder.log_model_call()` — 输出含定价信息的 Access Log
    - `RouteSessionManager.persist_session()` — 持久化兼容性会话状态
    - `UsageRecorder.record()` — 记录完整用量到 TokenLogger（含 evidence_records）
 
-**故障转移时**：清空已收集的 usage 数据，从下一个 tier 重新开始流式传输。
+**故障转移时**（只在还没有任何数据发给客户端时）：清空已收集的 usage 数据，从下一个 tier 重新开始流式传输。数据发出以后上游再出错就不换家了：记一次失败并抛出，客户端收到 `error` event。
 
 **最终层异常处理**（`_stream_proxy` 生成器内）：
 
@@ -275,7 +275,7 @@ flowchart TD
 
 非流式请求直接调用 `send_message()` 获取完整 `VendorResponse`：
 
-1. 主后端返回成功（`status_code < 400`）-> 定价日志 + 会话持久化 + 用量记录 -> 返回
+1. 主后端返回成功（`status_code < 400`）-> `record_success()`（清零失败次数，四类 token 之和计入配额窗口）+ 定价日志 + 会话持久化 + 用量记录 -> 返回
 2. 主后端返回错误 -> 分支处理：
    - **语义拒绝**（400 + `invalid_request_error` 或特定消息模式）-> **不记录 failure**，直接尝试下一 tier
    - **可故障转移**（`should_trigger_failover()` 为 True）-> 解析 rate limit headers -> `record_failure(is_cap_error, retry_after_seconds, rate_limit_deadline)` -> 下一 tier

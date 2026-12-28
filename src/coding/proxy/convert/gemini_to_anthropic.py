@@ -64,7 +64,7 @@ def convert_response(
 
 
 def extract_usage(gemini_resp: dict[str, Any]) -> dict[str, int]:
-    meta = gemini_resp.get("usageMetadata", {})
+    meta = gemini_resp.get("usageMetadata") or {}
     return {
         "input_tokens": meta.get("promptTokenCount", 0),
         "output_tokens": meta.get("candidatesTokenCount", 0),

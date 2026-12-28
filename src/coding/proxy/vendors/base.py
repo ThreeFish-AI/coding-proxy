@@ -28,7 +28,9 @@ from ..model.vendor import (  # noqa: F401
     decode_error_body,
     decode_json_body,
     extract_error_message,
+    prompt_cached_tokens,
     sanitize_headers_for_synthetic_response,
+    uncached_input_tokens,
 )
 
 # ── 废弃别名（向后兼容旧名称） ──────────────────────────
@@ -292,8 +294,8 @@ class BaseVendor(ABC):
     def _mark_activity(self, status_code: int) -> None:
         """上游成功抵达即打活动点（订阅状态按需探测依据，见 routing.subscription_signals）.
 
-        延迟导入：本模块不得在顶部引 routing 包（routing/__init__ 会反向导入
-        vendors.base 成环）。
+        延迟导入：本模块不得在顶部引 routing 包（routing 下的 tier、executor
+        等模块在顶部导入 vendors.base，会成环）。
         """
         if status_code < 400:
             from ..routing.subscription_signals import mark_vendor_active
@@ -346,7 +348,8 @@ class BaseVendor(ABC):
         if body and "error" in body:
             error = body["error"]
             error_type = error.get("type", "")
-            error_message = error.get("message", "").lower()
+            # 响应体为空时执行器传进来的是 "message": None
+            error_message = str(error.get("message") or "").lower()
             if error_type in self._failover_config.error_types:
                 return True
             for pattern in self._failover_config.error_message_patterns:
@@ -444,17 +447,22 @@ class BaseVendor(ABC):
                 response.status_code, response, vendor_resp
             )
 
-        usage = resp_body.get("usage", {}) if isinstance(resp_body, dict) else {}
+        usage = resp_body.get("usage") if isinstance(resp_body, dict) else None
+        usage = usage if isinstance(usage, dict) else {}  # 上游可能写成 null
+        input_tokens = usage.get("input_tokens", 0)
+        cache_read = usage.get("cache_read_input_tokens", 0)
+        if not input_tokens:  # 只有 prompt_tokens：它含缓存，和流式一样扣掉
+            cache_read = prompt_cached_tokens(usage)
+            input_tokens = uncached_input_tokens(usage.get("prompt_tokens"), cache_read)
         return VendorResponse(
             status_code=response.status_code,
             raw_body=raw_content,
             usage=UsageInfo(
-                input_tokens=usage.get("input_tokens", 0)
-                or usage.get("prompt_tokens", 0),
+                input_tokens=input_tokens,
                 output_tokens=usage.get("output_tokens", 0)
                 or usage.get("completion_tokens", 0),
                 cache_creation_tokens=usage.get("cache_creation_input_tokens", 0),
-                cache_read_tokens=usage.get("cache_read_input_tokens", 0),
+                cache_read_tokens=cache_read,
                 request_id=resp_body.get("id", "")
                 if isinstance(resp_body, dict)
                 else "",

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import logging.config
 import threading
 import time
 from pathlib import Path
@@ -21,6 +24,9 @@ from coding.proxy.config.service import (
     ConfigValidationError,
 )
 from coding.proxy.config.store import ConfigStore, RevisionConflict
+from coding.proxy.logging import build_log_config
+from coding.proxy.server.app import create_app
+from coding.proxy.server.generations import bootstrap_settings
 
 PLANTED = "sk-PLANTED-secret-value-0123456789"
 
@@ -53,6 +59,13 @@ def _with_vendor(service: ConfigService, vendor_type: str, **changes) -> list[di
         if vendor["vendor"] == vendor_type:
             vendor.update(changes)
     return vendors
+
+
+def _vendors_payload(service: ConfigService, vendors: list[dict]) -> dict:
+    return {
+        "revisions": {"vendors": service.revision("vendors")},
+        "sections": {"vendors": vendors},
+    }
 
 
 def _errors(exc_info) -> list[dict]:
@@ -1127,3 +1140,147 @@ class TestPricingNoDelete:
         msg = _errors(ei)[0]["msg"]
         assert str(dropped.get("model")) not in msg
         assert str(dropped.get("vendor")) not in msg
+
+
+# ── 按模型的并行度：只收 1 到 20 的整数 ─────────────────────
+
+
+def _concurrency_vendors(service: ConfigService, limit, **changes) -> list[dict]:
+    concurrency = {"default": 3, "models": {"glm-5.1": limit}}
+    return _with_vendor(service, "zhipu", concurrency=concurrency, **changes)
+
+
+@pytest.mark.parametrize("limit", [0, -1, 21, 1.5, 3.0, "3", "x", None, True])
+def test_model_concurrency_outside_1_to_20_is_rejected(service, limit):
+    vendors = _concurrency_vendors(service, limit)
+
+    with pytest.raises(ConfigValidationError) as ei:
+        _cli(service, _vendors_payload(service, vendors))
+
+    assert ["vendors", "zhipu", "concurrency", "models", "glm-5.1"] in _locs(ei)
+
+
+@pytest.mark.parametrize("limit", [1, 7, 20])
+def test_model_concurrency_in_range_is_saved(service, limit):
+    vendors = _concurrency_vendors(service, limit)
+
+    _cli(service, _vendors_payload(service, vendors))
+
+    saved = next(v for v in _vendors(service) if v["vendor"] == "zhipu")
+    assert saved["concurrency"]["models"] == {"glm-5.1": limit}
+
+
+@pytest.mark.parametrize("stored", [0, -1, 50])
+async def test_stored_bad_concurrency_does_not_block_requests_or_other_edits(stored):
+    """升级前经旧 YAML 存进来的坏值：起得来、排得上、不挡着改别的字段。"""
+    service = _boot_home_yaml(
+        yaml.safe_dump(
+            {
+                "vendors": [
+                    {
+                        "vendor": "zhipu",
+                        "api_key": "fake",
+                        "concurrency": {"default": 3, "models": {"glm-5.1": stored}},
+                    }
+                ]
+            }
+        )
+    )
+    app = create_app(resolve_config().config)
+    vendor = next(t.vendor for t in app.state.router.tiers if t.name == "zhipu")
+
+    async with asyncio.timeout(0.5):
+        async with vendor.track_in_flight("glm-5.1"):
+            pass
+
+    vendors = _with_vendor(service, "zhipu", timeout_ms=1234567)
+    _cli(service, _vendors_payload(service, vendors))
+
+
+# ── 日志级别：大小写都收、统一大写，坏值不挡启动 ───────────
+
+
+def _start_logging() -> str:
+    """走一遍 ``start`` 装日志的步骤，返回生效的级别。"""
+    level = bootstrap_settings(boot(None))[1].level
+    try:
+        logging.config.dictConfig(build_log_config(level))
+    finally:
+        # dictConfig 会关掉 propagate，不还原的话后面的 caplog 抓不到日志
+        for logger in logging.root.manager.loggerDict.values():
+            if isinstance(logger, logging.Logger):
+                logger.handlers.clear()
+                logger.setLevel(logging.NOTSET)
+                logger.propagate = True
+        logging.getLogger().setLevel(logging.WARNING)
+    return level
+
+
+def _save_level(service: ConfigService, level):
+    return _cli(
+        service,
+        {
+            "revisions": {"logging": service.revision("logging")},
+            "sections": {"logging": {"level": level}},
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("given", "effective"),
+    [
+        ("info", "INFO"),
+        ("Debug", "DEBUG"),
+        ("warning", "WARNING"),
+        ("warn", "WARN"),
+        ("WARN", "WARN"),
+        ("trace", "TRACE"),
+    ],
+)
+def test_log_level_is_saved_and_used_in_upper_case(service, given, effective):
+    _save_level(service, given)
+
+    assert service.view()["values"]["logging"]["level"] == effective
+    assert bootstrap_settings(boot(None))[1].level == effective
+
+
+def test_stored_lower_case_log_level_is_shown_in_upper_case():
+    """升级前经旧 YAML 存进来的小写值：Config 页要和实际生效的一致。"""
+    service = _boot_home_yaml(yaml.safe_dump({"logging": {"level": "info"}}))
+
+    assert service.view()["values"]["logging"]["level"] == "INFO"
+
+
+@pytest.mark.parametrize("level", ["info", "Error", "WARN"])
+def test_saved_log_level_lets_logging_start(service, level):
+    _save_level(service, level)
+
+    assert _start_logging() == level.upper()
+
+
+@pytest.mark.parametrize("level", ["verbose", "", 10, None])
+def test_unknown_log_level_is_rejected(service, level):
+    with pytest.raises(ConfigValidationError) as ei:
+        _save_level(service, level)
+
+    assert ["logging", "level"] in _locs(ei)
+
+
+@pytest.mark.parametrize(
+    ("stored", "env", "effective"),
+    [
+        ("verbose", None, "INFO"),
+        ("info", None, "INFO"),
+        ("${CP_LEVEL}", None, "INFO"),
+        ("${CP_LEVEL}", "debug", "DEBUG"),
+    ],
+    ids=["unknown", "lower_case", "unset_variable", "lower_case_variable"],
+)
+def test_stored_log_level_never_blocks_startup(monkeypatch, stored, env, effective):
+    monkeypatch.delenv("CP_LEVEL", raising=False)
+    if env:
+        monkeypatch.setenv("CP_LEVEL", env)
+    _boot_home_yaml(yaml.safe_dump({"logging": {"level": stored}}))
+
+    assert resolve_config().config is not None
+    assert _start_logging() == effective

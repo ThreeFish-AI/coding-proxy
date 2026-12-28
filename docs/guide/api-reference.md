@@ -179,6 +179,8 @@ curl -I http://127.0.0.1:3392/
 | `503`       | `authentication_error`  | Token 获取失败                | ✓      |
 | `501`       | `not_implemented`       | 请求的端点无可用 vendor 处理  | ✗      |
 
+某层失败后，若后面的层都因熔断、限流或不兼容没法再试，代理交出最后一次真实的上游错误（上游有响应就原样返回该响应，抛异常按上表处理）；一层都没试过时才回 `400`「无可用供应商层级」。
+
 ### 2.5 请求规范化行为
 
 代理在转发前自动进行规范化，对调用方透明。
@@ -342,7 +344,7 @@ curl -X PUT http://127.0.0.1:3392/api/concurrency \
 # {"ok": true, "tier": "zhipu", "model": "glm-5.4", "limit": 7, "persisted": true, "vendors_revision": 5}
 ```
 
-`limit` 为 1~20 的整数；monitor 模式（未配置 concurrency）的 vendor 返回 422。
+`limit` 为 1~20 的整数；请求体或字段形状不对返回 400；monitor 模式（未配置 concurrency）的 vendor 返回 422。
 
 ### 6.3 Session-Vendor 绑定
 
